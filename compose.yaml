@@ -1,0 +1,24 @@
+name: mcii-node-hub-local
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: mcii
+      POSTGRES_PASSWORD: mcii-local-db-password
+      POSTGRES_DB: mcii
+    ports:
+      - 127.0.0.1:55432:5432
+    volumes:
+      - mcii_pg:/var/lib/postgresql
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U mcii -d mcii"]
+      interval: 2s
+      timeout: 3s
+      retries: 25
+  redis:
+    image: redis:8-alpine
+    command: [redis-server, --save, "", --appendonly, "no", --maxmemory, 32mb, --maxmemory-policy, volatile-lru]
+    ports:
+      - 127.0.0.1:56379:6379
+volumes:
+  mcii_pg:

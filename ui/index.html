@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>MCII 节点共享</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="web.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="titlebar">
+    <div class="titlebar-brand"><span class="mark mark-small" aria-hidden="true">M</span><span>MCII 节点共享</span></div>
+    <div class="titlebar-actions">
+      <div id="theme-control" class="theme-control">
+        <button type="button" id="theme-toggle" class="theme-toggle" aria-label="外观模式" aria-expanded="false" aria-controls="theme-menu">
+          <span id="theme-icon" class="theme-glyph" aria-hidden="true">◐</span>
+        </button>
+        <div id="theme-menu" class="theme-menu" role="group" aria-label="选择外观模式" hidden>
+          <button type="button" data-theme-choice="system"><span class="theme-glyph" aria-hidden="true">◐</span>跟随系统</button>
+          <button type="button" data-theme-choice="light"><span class="theme-glyph" aria-hidden="true">☀</span>浅色</button>
+          <button type="button" data-theme-choice="dark"><span class="theme-glyph" aria-hidden="true">☾</span>深色</button>
+        </div>
+      </div>
+      <div class="window-controls" role="group" aria-label="窗口操作">
+        <button type="button" id="window-minimize" class="window-button" title="最小化" aria-label="最小化"><span class="window-glyph minimize-glyph" aria-hidden="true"></span></button>
+        <button type="button" id="window-maximize" class="window-button" title="最大化" aria-label="最大化"><span class="window-glyph maximize-glyph" aria-hidden="true"></span></button>
+        <button type="button" id="window-close" class="window-button window-close" title="关闭" aria-label="关闭"><span class="window-glyph close-glyph" aria-hidden="true"></span></button>
+      </div>
+    </div>
+  </header>
+  <div id="chrome-error" class="notice bad chrome-error" role="alert" hidden></div>
+
+  <main id="login" class="login-layout">
+    <section class="login-intro" aria-labelledby="login-brand">
+      <div class="orbit-art" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div class="login-intro-content">
+        <div class="mark" aria-hidden="true">M</div>
+        <h1 id="login-brand">社区节点，<br>由你来组合。</h1>
+        <p>发现社区分享的订阅，在当前网络实测，再组合成自己的订阅。</p>
+      </div>
+    </section>
+    <form id="login-form" class="login-form">
+      <div class="login-heading">
+        <h2 id="auth-heading">登录账号</h2>
+        <p id="auth-caption">登录 MCII，管理你的来源和订阅。</p>
+      </div>
+      <label>账号<input name="username" autocomplete="username" required></label>
+      <label id="display-field" hidden>显示名<input name="displayName" maxlength="48"></label>
+      <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary" id="auth-submit" type="submit">登录</button>
+      <button type="button" class="link" id="switch-auth">创建账号</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </main>
+
+  <div id="shell" class="shell" hidden>
+    <aside class="sidebar">
+      <nav aria-label="主导航">
+        <button type="button" data-tab="discover" class="active" aria-current="page"><span class="nav-icon nav-discover" aria-hidden="true"></span><span>发现订阅</span></button>
+        <button type="button" data-tab="compose"><span class="nav-icon nav-compose" aria-hidden="true"></span><span>组合工作台</span><small id="basket-count"></small></button>
+        <button type="button" data-tab="publish"><span class="nav-icon nav-publish" aria-hidden="true"></span><span>发布来源</span></button>
+        <button type="button" data-tab="subscriptions"><span class="nav-icon nav-subscriptions" aria-hidden="true"></span><span>我的订阅</span></button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="engine-status"><span class="status-dot" aria-hidden="true"></span><span id="engine-label" class="muted"></span></div>
+        <button type="button" class="quiet" id="install">安装 Mihomo</button>
+        <div class="account"><span class="avatar" id="account-avatar" aria-hidden="true"></span><span id="account"></span><button type="button" id="logout" class="link">退出</button></div>
+      </div>
+    </aside>
+    <main class="workspace">
+      <div id="message" class="notice" role="status" hidden></div>
+      <section id="discover" class="view" aria-labelledby="discover-title">
+        <header class="page-head">
+          <div><h1 id="discover-title">发现订阅</h1><p>浏览社区来源，选中一份或多份加入组合。</p></div>
+          <button type="button" class="quiet" id="reload">刷新目录</button>
+        </header>
+        <div id="cards" class="cards"></div>
+        <div class="footer"><button type="button" id="more" class="quiet" hidden>加载更多</button><button type="button" id="import" class="primary" disabled>导入到工作台</button></div>
+      </section>
+      <section id="details" class="view" aria-labelledby="details-title" hidden>
+        <button type="button" id="details-back" class="link back-link">‹ 返回发现</button>
+        <header class="page-head">
+          <div><h1 id="details-title"></h1><p id="details-subtitle"></p></div>
+          <button type="button" class="primary" id="details-import">加入工作台</button>
+        </header>
+        <div id="details-overview" class="detail-overview"></div>
+        <div class="detail-section-head">
+          <div><h2>节点列表</h2><p id="details-sampling" class="muted"></p></div>
+          <p class="muted" id="web-test-hint" hidden>单节点测速在桌面版运行</p>
+        </div>
+        <div id="details-nodes" class="table detail-table" role="table" aria-label="节点与测速"></div>
+        <div class="toolbar pagination">
+          <button type="button" id="details-prev" class="quiet">上一页</button>
+          <span id="details-page" class="muted"></span>
+          <button type="button" id="details-next" class="quiet">下一页</button>
+        </div>
+      </section>
+      <section id="compose" class="view" aria-labelledby="compose-title" hidden>
+        <header class="page-head"><div><h1 id="compose-title">组合工作台</h1><p>在本机测试节点，保留适合当前网络的配置。</p></div></header>
+        <div id="loaded" class="source-list"></div>
+        <div class="toolbar composition-actions">
+          <button type="button" id="test-composition" class="primary">本机测试并回报</button>
+          <button type="button" id="remove-failed" class="quiet">一键移除失败</button>
+          <button type="button" id="restore-nodes" class="quiet">恢复已移除</button>
+          <span id="workspace-count" class="muted"></span>
+        </div>
+        <div id="composition-progress" class="progress" hidden><progress></progress><span></span></div>
+        <div id="nodes" class="table"></div>
+        <div class="toolbar pagination"><button type="button" id="prev-node" class="quiet">上一页</button><span id="node-page" class="muted"></span><button type="button" id="next-node" class="quiet">下一页</button></div>
+        <form id="save-form" class="panel toolbar">
+          <input name="title" placeholder="订阅名称" aria-label="订阅名称" maxlength="80" required>
+          <select name="existing" aria-label="覆盖哪个订阅"><option value="">创建新订阅</option></select>
+          <button class="primary" type="submit">生成订阅链接</button>
+          <button type="button" class="quiet" id="export">导出 YAML</button>
+        </form>
+      </section>
+      <section id="publish" class="view" aria-labelledby="publish-title" hidden>
+        <header class="page-head"><div><h1 id="publish-title">发布来源</h1><p>在本机完成自测后，将来源免费开放给社区。</p></div></header>
+        <form id="publish-form" class="panel upload">
+          <div class="form-row"><label>来源名称<input name="title" required maxlength="80"></label><label>更新来源<select name="existing"><option value="">发布新来源</option></select></label></div>
+          <label>输入方式<select name="kind"><option value="url">HTTPS 订阅链接</option><option value="list">节点列表</option></select></label>
+          <label id="url-field">订阅链接<input type="url" name="url" placeholder="https://"></label>
+          <label id="body-field" hidden>节点列表<textarea name="body" rows="7" placeholder="粘贴 Clash YAML、JSON 或每行一条节点链接"></textarea></label>
+          <div class="toolbar"><button type="button" id="prepare" class="quiet">读取节点</button><button type="button" id="self-test" class="quiet" disabled>本机自测</button><button type="submit" id="publish-button" class="primary" disabled>发布</button></div>
+          <div id="publish-progress" class="progress" hidden><progress></progress><span></span></div>
+          <p id="draft-summary" class="muted" aria-live="polite"></p>
+        </form>
+        <h2 class="section-title">我发布的来源</h2>
+        <div id="mine" class="source-list"></div>
+      </section>
+      <section id="subscriptions" class="view" aria-labelledby="subscriptions-title" hidden>
+        <header class="page-head"><div><h1 id="subscriptions-title">我的订阅</h1><p>从工作台更新已有订阅，可保留原链接。</p></div></header>
+        <div id="subscriptions-list" class="source-list"></div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
