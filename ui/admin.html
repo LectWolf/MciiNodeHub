@@ -1,0 +1,953 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>运维管理后台 · MCII 节点共享</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/admin.css">
+  <script src="/icons.js" defer></script>
+  <script src="/flags.js" defer></script>
+  <script src="/admin.js" defer></script>
+</head>
+<body>
+  <!-- 登录界面 -->
+  <main id="admin-login-screen" class="adm-login-screen">
+    <div class="adm-login-card">
+      <div class="adm-login-brand">
+        <img src="/assets/mcii-logo-mark.svg" alt="MCII" class="adm-logo-mark">
+        <div>
+          <h1>MCII 运维管理后台</h1>
+          <p class="adm-muted">社区共享节点 · 订阅调度 · 系统配置中心</p>
+        </div>
+      </div>
+      <form id="admin-form" class="adm-login-form" autocomplete="off">
+        <label class="adm-field">
+          <span>管理员账号 / 邮箱</span>
+          <input class="adm-input" name="username" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="使用具有管理员权限的账号或邮箱登录" required>
+        </label>
+        <label class="adm-field">
+          <span>登录密码</span>
+          <input class="adm-input" name="password" type="password" autocomplete="new-password" placeholder="请输入账号登录密码" required>
+        </label>
+        <p id="admin-error" class="adm-error" role="alert"></p>
+        <button class="adm-btn adm-btn-primary adm-btn-block" type="submit" id="admin-login-btn">登录管理后台</button>
+      </form>
+      <div class="adm-login-foot">
+        <a href="/" class="adm-link">← 返回公开门户</a>
+        <button type="button" class="adm-icon-btn" id="login-theme-btn" data-tip="切换主题" aria-label="切换主题">
+          <span data-icon-slot="themeDark"></span>
+        </button>
+      </div>
+    </div>
+  </main>
+
+  <!-- 中后台主框架 -->
+  <div id="admin-shell" class="adm-shell" hidden>
+    <aside class="adm-sidebar" id="adm-sidebar" aria-label="管理导航">
+      <div class="adm-brand">
+        <img src="/assets/mcii-logo-mark.svg" alt="MCII" class="adm-logo-mark">
+        <div class="adm-brand-text">
+          <div class="adm-brand-title-row">
+            <strong>MCII 运维台</strong>
+            <span class="adm-version-pill" id="adm-brand-ver">v0.1.0</span>
+          </div>
+          <span class="adm-brand-sub">节点共享中后台</span>
+        </div>
+      </div>
+
+      <div class="adm-nav-search">
+        <span class="adm-nav-search-icon" data-icon-slot="search"></span>
+        <input type="text" id="adm-menu-search" placeholder="筛选菜单…" autocomplete="off" aria-label="筛选菜单">
+      </div>
+
+      <nav class="adm-nav" id="adm-nav">
+        <div class="adm-nav-group">
+          <span class="adm-nav-group-label">概览与审计</span>
+          <button type="button" class="adm-nav-item is-active" data-admin-tab="overview">
+            <span data-icon-slot="activity"></span>
+            <span class="adm-nav-label">数据总览</span>
+          </button>
+        </div>
+        <div class="adm-nav-group">
+          <span class="adm-nav-group-label">用户与资源</span>
+          <button type="button" class="adm-nav-item" data-admin-tab="users">
+            <span data-icon-slot="users"></span>
+            <span class="adm-nav-label">用户管理</span>
+          </button>
+          <button type="button" class="adm-nav-item" data-admin-tab="sources">
+            <span data-icon-slot="globeUnknown"></span>
+            <span class="adm-nav-label">来源管理</span>
+          </button>
+          <button type="button" class="adm-nav-item" data-admin-tab="subscriptions">
+            <span data-icon-slot="link"></span>
+            <span class="adm-nav-label">订阅管理</span>
+          </button>
+        </div>
+        <div class="adm-nav-group">
+          <span class="adm-nav-group-label">系统与运维</span>
+          <button type="button" class="adm-nav-item" data-admin-tab="settings">
+            <span data-icon-slot="settings"></span>
+            <span class="adm-nav-label">系统设置</span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="adm-sidebar-foot">
+        <div class="adm-admin-profile">
+          <span class="adm-avatar" id="adm-avatar">A</span>
+          <div class="adm-admin-meta">
+            <strong id="admin-account">管理员</strong>
+            <span id="adm-admin-sub">超级管理员</span>
+          </div>
+        </div>
+        <div class="adm-foot-actions">
+          <a href="/" class="adm-foot-btn" data-tip="返回门户">
+            <span data-icon-slot="externalLink"></span>
+            <span class="adm-nav-label">门户</span>
+          </a>
+          <button type="button" id="admin-logout" class="adm-foot-btn is-logout" data-tip="退出登录">
+            <span data-icon-slot="back" id="adm-logout-icon"></span>
+            <span class="adm-nav-label" id="adm-logout-label">退出</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="adm-main">
+      <header class="adm-topbar">
+        <div class="adm-topbar-left">
+          <button type="button" class="adm-icon-btn" id="adm-collapse-btn" data-tip="折叠/展开侧栏" aria-label="折叠侧栏">
+            <span data-icon-slot="sliders"></span>
+          </button>
+          <h1 id="adm-page-title" class="adm-topbar-title">数据总览</h1>
+        </div>
+        <div class="adm-topbar-right">
+          <span class="adm-status-pill" id="adm-env-pill">运行正常</span>
+          <button type="button" class="adm-icon-btn" id="adm-refresh-btn" data-tip="刷新当前页" aria-label="刷新当前页">
+            <span data-icon-slot="refresh"></span>
+          </button>
+          <button type="button" class="adm-icon-btn" id="adm-theme-btn" data-tip="切换主题" aria-label="切换主题">
+            <span data-icon-slot="themeDark" id="adm-theme-icon"></span>
+          </button>
+        </div>
+      </header>
+
+      <main class="adm-content" id="adm-content">
+        <!-- 1. 数据总览 -->
+        <section class="adm-panel" data-admin-panel="overview">
+          <div class="adm-overview-bar">
+            <div class="adm-overview-meta">
+              <span class="adm-status-dot" aria-hidden="true"></span>
+              <span id="ov-meta-text" class="adm-muted">统计口径：北京时间 · 自动聚合</span>
+            </div>
+            <div class="adm-segmented" id="analytics-range">
+              <button type="button" class="adm-seg-btn is-active" data-range="24h">近 24 小时</button>
+              <button type="button" class="adm-seg-btn" data-range="7d">近 7 天</button>
+              <button type="button" class="adm-seg-btn" data-range="30d">近 30 天</button>
+            </div>
+          </div>
+
+          <div class="adm-kpi-grid-4">
+            <div class="adm-kpi-pro is-accent">
+              <div class="adm-kpi-pro-head">
+                <span class="adm-kpi-label" id="kpi-pulls-label">近 24 小时订阅拉取</span>
+                <span class="adm-kpi-icon is-emerald" data-icon-slot="activity"></span>
+              </div>
+              <strong id="kpi-pulls">—</strong>
+              <small id="kpi-pulls-sub">—</small>
+            </div>
+            <div class="adm-kpi-pro">
+              <div class="adm-kpi-pro-head">
+                <span class="adm-kpi-label">启用账号 / 总账号</span>
+                <span class="adm-kpi-icon is-blue" data-icon-slot="users"></span>
+              </div>
+              <strong id="kpi-accounts">—</strong>
+              <small id="kpi-accounts-sub">—</small>
+            </div>
+            <div class="adm-kpi-pro">
+              <div class="adm-kpi-pro-head">
+                <span class="adm-kpi-label">在线来源 / 实测节点</span>
+                <span class="adm-kpi-icon is-amber" data-icon-slot="globeUnknown"></span>
+              </div>
+              <strong id="kpi-nodes">—</strong>
+              <small id="kpi-sources-sub">—</small>
+            </div>
+            <div class="adm-kpi-pro">
+              <div class="adm-kpi-pro-head">
+                <span class="adm-kpi-label">7 日活跃订阅 / 总订阅</span>
+                <span class="adm-kpi-icon is-violet" data-icon-slot="shield"></span>
+              </div>
+              <strong id="kpi-subs">—</strong>
+              <small id="kpi-security-sub">—</small>
+            </div>
+          </div>
+
+          <!-- 主双列：左侧平滑曲线趋势图 + 右侧热门订阅排行 -->
+          <div class="adm-main-chart-grid">
+            <div class="adm-card adm-chart-card">
+              <div class="adm-chart-head">
+                <div>
+                  <h3>订阅拉取与活跃用户趋势</h3>
+                  <p class="adm-muted" id="chart-pulls-sub">按小时统计 · 北京时间</p>
+                </div>
+                <div class="adm-chart-head-right">
+                  <div class="adm-chart-legend" id="chart-pulls-legend">
+                    <button type="button" class="adm-legend-item is-on" data-series="pulls">
+                      <i style="--dot:#10b981"></i><span>拉取次数</span>
+                    </button>
+                    <button type="button" class="adm-legend-item is-on" data-series="activeUsers">
+                      <i style="--dot:#38bdf8"></i><span>活跃用户</span>
+                    </button>
+                  </div>
+                  <button type="button" class="adm-pill-link" id="ov-go-subs">订阅明细 →</button>
+                </div>
+              </div>
+              <div class="adm-chart-stage adm-chart-stage-lg" id="chart-pulls-wrap"></div>
+            </div>
+
+            <div class="adm-card adm-ranking-card">
+              <div class="adm-ranking-head">
+                <div>
+                  <h3>热门订阅拉取排行</h3>
+                  <p class="adm-muted" id="ranking-sub">按周期拉取量与活跃状态排序</p>
+                </div>
+                <button type="button" class="adm-link-btn" id="ov-ranking-all">明细 →</button>
+              </div>
+              <div class="adm-ranking-list" id="ranking-subs-list"></div>
+              <div class="adm-ranking-foot">
+                <span class="adm-muted" id="ranking-foot-users">启用账号 — 位</span>
+                <button type="button" class="adm-link-btn" id="ov-go-users">查看用户管理 →</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 次级双列图表 -->
+          <div class="adm-chart-grid">
+            <div class="adm-card adm-chart-card">
+              <div class="adm-chart-head">
+                <div>
+                  <h3 id="chart-activity-title">新增用户与实测回报</h3>
+                  <p class="adm-muted">社区增长与桌面端异步测速上报量</p>
+                </div>
+                <div class="adm-chart-legend">
+                  <span class="adm-legend-static"><i style="--dot:#a78bfa"></i>新增用户</span>
+                  <span class="adm-legend-static"><i style="--dot:#f59e0b"></i>测速回报</span>
+                </div>
+              </div>
+              <div class="adm-chart-stage" id="chart-activity-wrap"></div>
+            </div>
+
+            <div class="adm-card adm-chart-card">
+              <div class="adm-chart-head">
+                <div>
+                  <h3>客户端格式占比与账号构成</h3>
+                  <p class="adm-muted">Clash / V2Ray 订阅请求比例及出口国家分布</p>
+                </div>
+              </div>
+              <div class="adm-split-stats">
+                <div class="adm-donut-box" id="chart-format-donut"></div>
+                <div class="adm-auth-bars" id="chart-auth-bars"></div>
+              </div>
+              <div class="adm-country-bars" id="chart-country-bars"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. 用户管理 -->
+        <section class="adm-panel" data-admin-panel="users" hidden>
+          <div class="adm-card adm-page-head-card">
+            <div>
+              <h2>用户管理</h2>
+              <p class="adm-muted">查看账号邮箱验证、三方绑定、来源与订阅数，支持开关启停与二次确认删除。</p>
+            </div>
+            <button type="button" class="adm-btn adm-btn-primary" id="users-create-btn">
+              <span data-icon-slot="plus"></span>
+              <span>新建用户</span>
+            </button>
+          </div>
+
+          <div class="adm-card adm-filter-card">
+            <div class="adm-search-box">
+              <span data-icon-slot="search"></span>
+              <input type="text" class="adm-input" id="users-q" placeholder="搜索账号、显示名或邮箱…" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="adm-select" id="users-role" data-value="all"></div>
+            <div class="adm-select" id="users-status" data-value="all"></div>
+            <div class="adm-select" id="users-auth-type" data-value="all"></div>
+            <div class="adm-select" id="users-oauth" data-value="all"></div>
+            <button type="button" class="adm-btn adm-btn-ghost" id="users-search-btn">查询</button>
+          </div>
+
+          <div class="adm-card adm-table-card">
+            <div class="adm-table-scroll">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>用户 / 账号</th>
+                    <th>邮箱验证</th>
+                    <th>登录凭据</th>
+                    <th>资源统计</th>
+                    <th>启用状态</th>
+                    <th class="is-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="users-tbody"></tbody>
+              </table>
+            </div>
+            <div class="adm-pager" id="users-pager"></div>
+          </div>
+        </section>
+
+        <!-- 3. 来源管理 -->
+        <section class="adm-panel" data-admin-panel="sources" hidden>
+          <div class="adm-card adm-page-head-card">
+            <div>
+              <h2>来源管理</h2>
+              <p class="adm-muted">监控全站公开与私密来源、8 小时自动刷新状态，支持强下架、恢复、强制刷新与删除。</p>
+            </div>
+            <div class="adm-segmented" id="sources-privacy">
+              <button type="button" class="adm-seg-btn is-active" data-privacy="all">全部来源</button>
+              <button type="button" class="adm-seg-btn" data-privacy="public">公开来源</button>
+              <button type="button" class="adm-seg-btn" data-privacy="private">私密共享</button>
+            </div>
+          </div>
+
+          <div class="adm-card adm-filter-card">
+            <div class="adm-search-box">
+              <span data-icon-slot="search"></span>
+              <input type="text" class="adm-input" id="sources-q" placeholder="搜索来源名称或提供者…" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="adm-select" id="sources-status" data-value="all"></div>
+            <div class="adm-select" id="sources-kind" data-value="all"></div>
+            <div class="adm-select" id="sources-activity" data-value="all"></div>
+            <button type="button" class="adm-btn adm-btn-ghost" id="sources-search-btn">查询</button>
+          </div>
+
+          <div class="adm-card adm-table-card">
+            <div class="adm-table-scroll">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>来源名称 / 类型</th>
+                    <th>提供者</th>
+                    <th>节点 / 自测</th>
+                    <th>订阅 / 7日活跃</th>
+                    <th>最近刷新</th>
+                    <th>状态</th>
+                    <th class="is-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="sources-tbody"></tbody>
+              </table>
+            </div>
+            <div class="adm-pager" id="sources-pager"></div>
+          </div>
+        </section>
+
+        <!-- 4. 订阅管理 -->
+        <section class="adm-panel" data-admin-panel="subscriptions" hidden>
+          <div class="adm-card adm-page-head-card">
+            <div>
+              <h2>订阅管理</h2>
+              <p class="adm-muted">管理用户组合订阅、拉取活跃度与 Token 链接，支持快速重置与删除。</p>
+            </div>
+            <div class="adm-segmented" id="subs-activity">
+              <button type="button" class="adm-seg-btn is-active" data-activity="all">全部拉取</button>
+              <button type="button" class="adm-seg-btn" data-activity="active7d">7日活跃</button>
+              <button type="button" class="adm-seg-btn" data-activity="idle">超过7日休眠</button>
+            </div>
+          </div>
+
+          <div class="adm-card adm-filter-card">
+            <div class="adm-search-box">
+              <span data-icon-slot="search"></span>
+              <input type="text" class="adm-input" id="subs-q" placeholder="搜索订阅名、所属用户或 Token…">
+            </div>
+            <button type="button" class="adm-btn adm-btn-ghost" id="subs-search-btn">查询</button>
+          </div>
+
+          <div class="adm-card adm-table-card">
+            <div class="adm-table-scroll">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>订阅名称</th>
+                    <th>所属用户</th>
+                    <th>Token</th>
+                    <th>引用来源</th>
+                    <th>最近拉取时间</th>
+                    <th class="is-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="subs-tbody"></tbody>
+              </table>
+            </div>
+            <div class="adm-pager" id="subs-pager"></div>
+          </div>
+        </section>
+
+        <!-- 5. 系统设置（图 2 双栏分类模板） -->
+        <section class="adm-panel" data-admin-panel="settings" hidden>
+          <div class="adm-settings-layout">
+            <aside class="adm-settings-cats" aria-label="系统配置分类">
+              <div class="adm-settings-cats-title">系统配置分类</div>
+              <button type="button" class="adm-cat-btn is-active" data-settings-cat="site">
+                <span class="adm-cat-icon" data-icon-slot="globeUnknown"></span>
+                <div>
+                  <strong>通用与站点</strong>
+                  <small>品牌、注册开关、维护模式</small>
+                </div>
+              </button>
+              <button type="button" class="adm-cat-btn" data-settings-cat="mail">
+                <span class="adm-cat-icon" data-icon-slot="info"></span>
+                <div>
+                  <strong>注册与邮件</strong>
+                  <small>SMTP 服务器、HTML 模板预览</small>
+                </div>
+              </button>
+              <button type="button" class="adm-cat-btn" data-settings-cat="oauth">
+                <span class="adm-cat-icon" data-icon-slot="shield"></span>
+                <div>
+                  <strong>第三方登录</strong>
+                  <small>GitHub / LINUX DO 凭据</small>
+                </div>
+              </button>
+              <button type="button" class="adm-cat-btn" data-settings-cat="release">
+                <span class="adm-cat-icon" data-icon-slot="download"></span>
+                <div>
+                  <strong>客户端版本与分发</strong>
+                  <small>Cloudflare R2、限速与更新日志</small>
+                </div>
+              </button>
+            </aside>
+
+            <div class="adm-settings-body">
+              <!-- 分类 1：通用与站点 -->
+              <form id="admin-site-form" class="adm-card adm-settings-pane" data-settings-pane="site" autocomplete="off">
+                <div class="adm-pane-head">
+                  <div>
+                    <h2>通用与站点品牌设置</h2>
+                    <p class="adm-muted">管理站点名称、邮件发件标识、新用户注册策略与维护模式。</p>
+                  </div>
+                  <button type="submit" class="adm-btn adm-btn-primary" id="admin-site-save">
+                    <span data-icon-slot="check"></span>
+                    <span>保存通用设置</span>
+                  </button>
+                </div>
+
+                <div class="adm-form-grid">
+                  <label class="adm-field">
+                    <span>站点标题</span>
+                    <input class="adm-input" name="siteTitle" maxlength="80" placeholder="MCII 节点共享">
+                  </label>
+                  <label class="adm-field">
+                    <span>站点名称（邮件页眉）</span>
+                    <input class="adm-input" name="siteName" maxlength="48" placeholder="MCII 节点共享">
+                  </label>
+                  <label class="adm-field">
+                    <span>副标题说明</span>
+                    <input class="adm-input" name="siteSubtitle" maxlength="80" placeholder="社区共建 · 实测透明">
+                  </label>
+                  <label class="adm-field">
+                    <span>公开联系方式（可选，展示在邮件底部）</span>
+                    <input class="adm-input" name="contactText" maxlength="120" placeholder="例如：QQ群 / Telegram / 邮箱">
+                  </label>
+                  <label class="adm-field" style="grid-column:1 / -1">
+                    <span>公网访问地址（订阅与分享主域名，留空自动识别）</span>
+                    <input class="adm-input" name="publicOrigin" maxlength="160" placeholder="https://proxy.mcii.cc">
+                  </label>
+                </div>
+
+                <div class="adm-switch-list">
+                  <div class="adm-switch-row">
+                    <div>
+                      <strong>开放新用户注册</strong>
+                      <p class="adm-muted">关闭后仅允许已有账号或管理员新建账号登录。</p>
+                    </div>
+                    <button type="button" class="adm-switch" role="switch" aria-checked="true" data-switch="registrationEnabled" aria-label="开放新用户注册">
+                      <span class="adm-switch-track"><span class="adm-switch-thumb"></span></span>
+                    </button>
+                  </div>
+                  <div class="adm-switch-row">
+                    <div>
+                      <strong>注册必须验证邮箱</strong>
+                      <p class="adm-muted">需先在「注册与邮件」分类启用并测试通过 SMTP。</p>
+                    </div>
+                    <button type="button" class="adm-switch" role="switch" aria-checked="false" data-switch="requireEmail" aria-label="注册必须验证邮箱">
+                      <span class="adm-switch-track"><span class="adm-switch-thumb"></span></span>
+                    </button>
+                  </div>
+                  <div class="adm-switch-row">
+                    <div>
+                      <strong>全站维护模式</strong>
+                      <p class="adm-muted">开启后普通用户仅可只读浏览与拉取订阅，管理员不受影响。</p>
+                    </div>
+                    <button type="button" class="adm-switch" role="switch" aria-checked="false" data-switch="maintenanceEnabled" aria-label="全站维护模式">
+                      <span class="adm-switch-track"><span class="adm-switch-thumb"></span></span>
+                    </button>
+                  </div>
+                </div>
+
+                <label class="adm-field">
+                  <span>维护公告提示语</span>
+                  <input class="adm-input" name="maintenanceMessage" maxlength="200" placeholder="例如：正在进行数据库维护，预计 10 分钟内恢复">
+                </label>
+              </form>
+
+              <!-- 分类 2：注册与邮件（含 HTML 模板实时预览） -->
+              <form id="admin-smtp-form" class="adm-card adm-settings-pane" data-settings-pane="mail" autocomplete="off" hidden>
+                <div class="adm-pane-head">
+                  <div>
+                    <h2>SMTP 邮件服务与 HTML 模板</h2>
+                    <p class="adm-muted">用于注册验证、免密登录、重置密码与邮箱绑定，密码 AES-256-GCM 加密存储。</p>
+                  </div>
+                  <button type="submit" class="adm-btn adm-btn-primary" id="admin-smtp-save">
+                    <span data-icon-slot="check"></span>
+                    <span>保存邮件配置</span>
+                  </button>
+                </div>
+
+                <div class="adm-switch-row is-top">
+                  <div>
+                    <strong>启用 SMTP 邮件服务</strong>
+                    <p class="adm-muted">关闭时所有验证码发信功能暂停。</p>
+                  </div>
+                  <button type="button" class="adm-switch" role="switch" aria-checked="false" data-switch="smtpEnabled" aria-label="启用 SMTP 邮件服务">
+                    <span class="adm-switch-track"><span class="adm-switch-thumb"></span></span>
+                  </button>
+                </div>
+
+                <div class="adm-form-grid">
+                  <label class="adm-field">
+                    <span>SMTP 服务器</span>
+                    <input class="adm-input" name="smtpHost" placeholder="smtp.qq.com">
+                  </label>
+                  <label class="adm-field">
+                    <span>端口</span>
+                    <input class="adm-input" name="smtpPort" type="text" inputmode="numeric" value="465">
+                  </label>
+                  <div class="adm-field">
+                    <span>加密方式</span>
+                    <div class="adm-select" id="smtp-security-select" data-value="ssl"></div>
+                  </div>
+                  <label class="adm-field">
+                    <span>认证用户名</span>
+                    <input class="adm-input" name="smtpUsername" autocomplete="off" placeholder="noreply@example.com">
+                  </label>
+                  <label class="adm-field">
+                    <span>认证密码 / 授权码</span>
+                    <input class="adm-input" name="smtpPassword" type="password" autocomplete="new-password" placeholder="填写新密码（留空保持不变）">
+                  </label>
+                  <label class="adm-field">
+                    <span>发件邮箱</span>
+                    <input class="adm-input" name="smtpFrom" placeholder="noreply@example.com">
+                  </label>
+                  <label class="adm-field">
+                    <span>发件人名称</span>
+                    <input class="adm-input" name="smtpFromName" value="MCII 节点共享">
+                  </label>
+                </div>
+
+                <div class="adm-test-mail-bar">
+                  <input class="adm-input" type="email" id="smtp-test-to" placeholder="输入测试收件邮箱，例如 ops@example.com">
+                  <button type="button" class="adm-btn adm-btn-ghost" id="smtp-test-btn">发送 HTML 测试邮件</button>
+                </div>
+
+                <div class="adm-mail-preview-box">
+                  <div class="adm-mail-preview-head">
+                    <strong>HTML 邮件模板实时预览</strong>
+                    <div class="adm-segmented" id="mail-preview-tabs">
+                      <button type="button" class="adm-seg-btn is-active" data-purpose="register">注册</button>
+                      <button type="button" class="adm-seg-btn" data-purpose="login">登录</button>
+                      <button type="button" class="adm-seg-btn" data-purpose="reset">重置密码</button>
+                      <button type="button" class="adm-seg-btn" data-purpose="bind">绑定邮箱</button>
+                      <button type="button" class="adm-seg-btn" data-purpose="test">测试邮件</button>
+                    </div>
+                  </div>
+                  <div class="adm-mail-preview-subject" id="mail-preview-subject">加载预览中…</div>
+                  <iframe id="mail-preview-frame" class="adm-mail-preview-frame" title="HTML 邮件预览" sandbox=""></iframe>
+                </div>
+              </form>
+
+              <!-- 分类 3：第三方 OAuth 登录 -->
+              <form id="admin-oauth-form" class="adm-card adm-settings-pane" data-settings-pane="oauth" autocomplete="off" hidden>
+                <div class="adm-pane-head">
+                  <div>
+                    <h2>第三方 OAuth 登录配置</h2>
+                    <p class="adm-muted">配置后门户与桌面端自动启用对应授权登录，Client Secret 加密落盘保存。</p>
+                  </div>
+                  <button type="submit" class="adm-btn adm-btn-primary" id="admin-oauth-save">
+                    <span data-icon-slot="check"></span>
+                    <span>保存 OAuth 配置</span>
+                  </button>
+                </div>
+
+                <div class="adm-oauth-grid">
+                  <div class="adm-oauth-box">
+                    <div class="adm-oauth-box-head">
+                      <strong>GitHub</strong>
+                      <button type="button" class="adm-switch" role="switch" aria-checked="false" data-switch="githubEnabled" aria-label="启用 GitHub 登录">
+                        <span class="adm-switch-track"><span class="adm-switch-thumb"></span></span>
+                      </button>
+                    </div>
+                    <label class="adm-field"><span>Client ID</span><input class="adm-input" name="githubClientId" placeholder="Iv1.xxxxxxxx" autocomplete="off"></label>
+                    <label class="adm-field"><span>Client Secret</span><input class="adm-input" name="githubClientSecret" type="password" placeholder="留空保持不变" autocomplete="new-password"></label>
+                    <label class="adm-field"><span>回调地址（只读）</span><input class="adm-input is-readonly" name="githubCallback" readonly></label>
+                  </div>
+                  <div class="adm-oauth-box">
+                    <div class="adm-oauth-box-head">
+                      <strong>LINUX DO</strong>
+                      <button type="button" class="adm-switch" role="switch" aria-checked="false" data-switch="linuxdoEnabled" aria-label="启用 LINUX DO 登录">
+                        <span class="adm-switch-track"><span class="adm-switch-thumb"></span></span>
+                      </button>
+                    </div>
+                    <label class="adm-field"><span>Client ID</span><input class="adm-input" name="linuxdoClientId" placeholder="Client ID" autocomplete="off"></label>
+                    <label class="adm-field"><span>Client Secret</span><input class="adm-input" name="linuxdoClientSecret" type="password" placeholder="留空保持不变" autocomplete="new-password"></label>
+                    <label class="adm-field"><span>回调地址（只读）</span><input class="adm-input is-readonly" name="linuxdoCallback" readonly></label>
+                  </div>
+                </div>
+              </form>
+
+              <!-- 分类 4：客户端版本与分发（安装包上传 + Cloudflare R2 自动上传 + GitHub Release 抓取） -->
+              <form id="admin-release-form" class="adm-card adm-settings-pane" data-settings-pane="release" autocomplete="off" hidden>
+                <div class="adm-pane-head">
+                  <div>
+                    <h2>客户端版本发布与多渠道分发</h2>
+                    <p class="adm-muted">客户端不再直连 GitHub API，统一由服务端下发版本与多通道下载列表，客户端并行测速择优（10s 超时）。</p>
+                  </div>
+                  <button type="submit" class="adm-btn adm-btn-primary" id="admin-release-save">
+                    <span data-icon-slot="check"></span>
+                    <span>保存分发配置</span>
+                  </button>
+                </div>
+
+                <!-- 安装包上传区 -->
+                <div class="adm-upload-card">
+                  <div class="adm-upload-head">
+                    <div>
+                      <strong>上传 Windows 客户端安装包</strong>
+                      <p class="adm-muted">支持 .exe / .msi / .zip（最大 160 MB），上传后自动校验文件头与 SHA-256；若已启用 R2 则自动同步推送至 Cloudflare。</p>
+                    </div>
+                    <div class="adm-upload-actions">
+                      <button type="button" class="adm-btn adm-btn-ghost" id="rel-push-r2-btn">
+                        <span data-icon-slot="cloud"></span>
+                        <span>推送至 Cloudflare R2</span>
+                      </button>
+                      <button type="button" class="adm-btn adm-btn-ghost" id="rel-sync-gh-btn">
+                        <span data-icon-slot="refresh"></span>
+                        <span>从 GitHub 抓取最新</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="adm-dropzone" id="rel-upload-dropzone" role="button" tabindex="0" aria-label="选择或拖拽客户端安装包上传">
+                    <input type="file" id="rel-upload-input" accept=".exe,.msi,.zip" hidden>
+                    <span class="adm-dropzone-icon" data-icon-slot="publish"></span>
+                    <div class="adm-dropzone-text">
+                      <strong>点击选择或拖拽安装包到此区域</strong>
+                      <span class="adm-muted" id="rel-upload-status">当前尚未选择待上传文件</span>
+                    </div>
+                  </div>
+                  <div class="adm-progress-track" id="rel-upload-progress" hidden>
+                    <div class="adm-progress-fill" id="rel-upload-progress-fill"></div>
+                  </div>
+                  <div class="adm-release-channels" id="rel-channels-preview"></div>
+                </div>
+
+                <div class="adm-field">
+                  <span>默认主分发优先级</span>
+                  <div class="adm-segmented adm-mode-seg" id="rel-mode-seg">
+                    <button type="button" class="adm-seg-btn" data-dist-mode="cloudflare">Cloudflare R2 / CDN 优先</button>
+                    <button type="button" class="adm-seg-btn is-active" data-dist-mode="server">本站服务端限速托管</button>
+                    <button type="button" class="adm-seg-btn" data-dist-mode="github">GitHub 镜像优先</button>
+                  </div>
+                </div>
+
+                <div class="adm-form-grid">
+                  <label class="adm-field">
+                    <span>最新版本号（SemVer）</span>
+                    <input class="adm-input" name="relVersion" placeholder="0.2.0">
+                  </label>
+                  <label class="adm-field">
+                    <span>发布标题</span>
+                    <input class="adm-input" name="relName" placeholder="MCII 桌面端 v0.2.0">
+                  </label>
+                  <label class="adm-field">
+                    <span>安装包文件名</span>
+                    <input class="adm-input" name="relFileName" placeholder="MCII-Desktop-Windows-x64.exe">
+                  </label>
+                  <label class="adm-field">
+                    <span>SHA-256 校验值（上传/抓取自动填充）</span>
+                    <input class="adm-input" name="relSha256" placeholder="64 位十六进制哈希">
+                  </label>
+                </div>
+
+                <div class="adm-cf-box" id="rel-r2-section">
+                  <div class="adm-switch-row is-top">
+                    <div>
+                      <strong>启用 Cloudflare R2 自动上传与分发</strong>
+                      <p class="adm-muted">使用 AWS S3 SigV4 直传至 R2 存储桶（零出站流量费）；Secret 密钥 AES-256-GCM 加密存储。</p>
+                    </div>
+                    <button type="button" class="adm-switch" role="switch" aria-checked="false" data-switch="r2Enabled" aria-label="启用 Cloudflare R2">
+                      <span class="adm-switch-track"><span class="adm-switch-thumb"></span></span>
+                    </button>
+                  </div>
+                  <div class="adm-form-grid">
+                    <label class="adm-field">
+                      <span>Cloudflare Account ID</span>
+                      <input class="adm-input" name="r2AccountId" placeholder="32 位 Account ID">
+                    </label>
+                    <label class="adm-field">
+                      <span>Bucket 存储桶名称</span>
+                      <input class="adm-input" name="r2Bucket" placeholder="mcii-releases">
+                    </label>
+                    <label class="adm-field">
+                      <span>Access Key ID</span>
+                      <input class="adm-input" name="r2AccessKeyId" placeholder="R2 API Token Access Key ID">
+                    </label>
+                    <label class="adm-field">
+                      <span>Secret Access Key</span>
+                      <input class="adm-input" name="r2SecretAccessKey" type="password" placeholder="留空保持不变">
+                    </label>
+                    <label class="adm-field">
+                      <span>公开访问域名（Public Base URL）</span>
+                      <input class="adm-input" name="r2PublicBaseUrl" placeholder="https://dl.mcii.cc">
+                    </label>
+                    <label class="adm-field">
+                      <span>对象前缀路径</span>
+                      <input class="adm-input" name="r2ObjectPrefix" placeholder="releases">
+                    </label>
+                  </div>
+                  <label class="adm-field">
+                    <span>外部 CDN / R2 完整直链（自动回填或手动指定）</span>
+                    <input class="adm-input" name="relWindowsUrl" placeholder="https://dl.mcii.cc/releases/MCII-Desktop-Windows-x64.exe">
+                  </label>
+                  <input type="hidden" name="relWindowsSize" value="0">
+                </div>
+
+                <div class="adm-cf-box" id="rel-gh-section">
+                  <div class="adm-switch-row is-top">
+                    <div>
+                      <strong>服务端自动抓取 GitHub Release</strong>
+                      <p class="adm-muted">后台每 30 分钟自动同步最新 Release 与 Windows 安装包链接，客户端通过服务端获取镜像通道。</p>
+                    </div>
+                    <button type="button" class="adm-switch" role="switch" aria-checked="true" data-switch="githubAutoSync" aria-label="自动抓取 GitHub Release">
+                      <span class="adm-switch-track"><span class="adm-switch-thumb"></span></span>
+                    </button>
+                  </div>
+                  <div class="adm-form-grid">
+                    <label class="adm-field">
+                      <span>GitHub Release 仓库（owner/repo）</span>
+                      <input class="adm-input" name="relGithubRepo" placeholder="LectWolf/MciiNodeHub">
+                    </label>
+                    <label class="adm-field">
+                      <span>GitHub Token（可选，提高 API 限额）</span>
+                      <input class="adm-input" name="relGithubToken" type="password" placeholder="留空保持不变">
+                    </label>
+                  </div>
+                  <p class="adm-muted adm-gh-sync-meta" id="rel-gh-sync-meta">尚未同步 GitHub Release</p>
+                </div>
+
+                <div class="adm-form-grid" id="rel-limit-section">
+                  <label class="adm-field">
+                    <span>服务端单连接限速（KB/s，0 为不限）</span>
+                    <input class="adm-input" name="relLimitKbps" type="text" inputmode="numeric" value="1024">
+                  </label>
+                  <label class="adm-field">
+                    <span>最大并发下载数（1–64）</span>
+                    <input class="adm-input" name="relMaxConc" type="text" inputmode="numeric" value="8">
+                  </label>
+                </div>
+
+                <label class="adm-field">
+                  <span>更新日志（推送到客户端「版本更新」卡片）</span>
+                  <textarea class="adm-textarea" name="relNotes" rows="4" placeholder="逐条列出本次更新亮点与修复内容…"></textarea>
+                </label>
+              </form>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- 弹窗：新建 / 编辑用户（点击蒙版或 ESC 关闭） -->
+  <div id="admin-user-modal" class="adm-modal-backdrop" hidden>
+    <div class="adm-modal" role="dialog" aria-modal="true" aria-labelledby="user-modal-title">
+      <div class="adm-modal-head">
+        <h3 id="user-modal-title">新建用户</h3>
+        <button type="button" class="adm-icon-btn" id="user-modal-close" data-tip="关闭" aria-label="关闭">
+          <span data-icon-slot="close"></span>
+        </button>
+      </div>
+      <form id="user-modal-form" class="adm-modal-form" autocomplete="off">
+        <input type="hidden" name="userId">
+        <div class="adm-modal-body">
+          <label class="adm-field" id="user-modal-username-wrap">
+            <span>登录账号</span>
+            <input class="adm-input" name="username" required pattern="[a-z0-9_.-]{3,32}" placeholder="3-32 位小写字母数字或 ._-">
+          </label>
+          <label class="adm-field">
+            <span>显示名称</span>
+            <input class="adm-input" name="displayName" maxlength="48" required>
+          </label>
+          <label class="adm-field">
+            <span>绑定邮箱（可选）</span>
+            <input class="adm-input" name="email" type="email" maxlength="254" placeholder="name@example.com">
+          </label>
+          <label class="adm-field">
+            <span>登录密码（至少 8 字节，编辑留空不改）</span>
+            <input class="adm-input" name="password" type="password" minlength="8" placeholder="请输入新密码">
+          </label>
+          <div class="adm-switch-inline-pair">
+            <div class="adm-switch-mini">
+              <span>账号启用</span>
+              <button type="button" class="adm-switch" role="switch" aria-checked="true" data-switch="modalUserEnabled" aria-label="账号启用">
+                <span class="adm-switch-track"><span class="adm-switch-thumb"></span></span>
+              </button>
+            </div>
+            <div class="adm-switch-mini">
+              <span>管理员权限</span>
+              <button type="button" class="adm-switch" role="switch" aria-checked="false" data-switch="modalUserAdmin" aria-label="管理员权限">
+                <span class="adm-switch-track"><span class="adm-switch-thumb"></span></span>
+              </button>
+            </div>
+          </div>
+          <div class="adm-field" id="user-modal-oauth-wrap" hidden>
+            <span>已绑定第三方登录</span>
+            <div class="adm-oauth-chips" id="user-modal-oauth-chips"></div>
+          </div>
+        </div>
+        <div class="adm-modal-foot">
+          <button type="button" class="adm-btn adm-btn-ghost" id="user-modal-cancel">取消</button>
+          <button type="submit" class="adm-btn adm-btn-primary">保存用户</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：管理员下架来源（点击蒙版或 ESC 关闭） -->
+  <div id="admin-takedown-modal" class="adm-modal-backdrop" hidden>
+    <div class="adm-modal" role="dialog" aria-modal="true" aria-labelledby="takedown-modal-title">
+      <div class="adm-modal-head">
+        <h3 id="takedown-modal-title">管理员强下架来源</h3>
+        <button type="button" class="adm-icon-btn" id="takedown-modal-close" data-tip="关闭" aria-label="关闭">
+          <span data-icon-slot="close"></span>
+        </button>
+      </div>
+      <form id="takedown-modal-form" class="adm-modal-form" autocomplete="off">
+        <input type="hidden" name="sourceId">
+        <div class="adm-modal-body">
+          <p id="takedown-target-name" class="adm-muted"></p>
+          <div class="adm-field">
+            <span>下架原因</span>
+            <div class="adm-select" id="takedown-reason-select" data-value="invalid"></div>
+          </div>
+          <label class="adm-field">
+            <span>补充说明</span>
+            <textarea class="adm-textarea" name="detail" maxlength="500" rows="3" placeholder="可填写具体情况，选择“其他原因”时必填"></textarea>
+          </label>
+        </div>
+        <div class="adm-modal-foot">
+          <button type="button" class="adm-btn adm-btn-ghost" id="takedown-modal-cancel">取消</button>
+          <button type="submit" class="adm-btn adm-btn-danger">确认强下架</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：用户详情（含三方解绑、提供来源与订阅清单） -->
+  <div id="admin-user-detail-modal" class="adm-modal-backdrop" hidden>
+    <div class="adm-modal adm-modal-lg" role="dialog" aria-modal="true" aria-labelledby="user-detail-title">
+      <div class="adm-modal-head">
+        <div>
+          <h3 id="user-detail-title">用户详情</h3>
+          <p class="adm-muted" id="user-detail-subtitle">—</p>
+        </div>
+        <button type="button" class="adm-icon-btn" id="user-detail-close" data-tip="关闭" aria-label="关闭">
+          <span data-icon-slot="close"></span>
+        </button>
+      </div>
+      <div class="adm-modal-body adm-detail-body" id="user-detail-body"></div>
+      <div class="adm-modal-foot">
+        <button type="button" class="adm-btn adm-btn-ghost" id="user-detail-edit-btn">编辑资料 / 改密</button>
+        <button type="button" class="adm-btn adm-btn-primary" id="user-detail-done">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：来源详情（与客户端一致的多列节点卡片 + 国旗筛选） -->
+  <div id="admin-source-detail-modal" class="adm-modal-backdrop" hidden>
+    <div class="adm-modal adm-modal-xl" role="dialog" aria-modal="true" aria-labelledby="source-detail-title">
+      <div class="adm-modal-head">
+        <div>
+          <div class="adm-detail-title-row">
+            <h3 id="source-detail-title">来源详情</h3>
+            <div class="adm-cell-tags" id="source-detail-badges"></div>
+          </div>
+          <p class="adm-muted" id="source-detail-subtitle">—</p>
+        </div>
+        <button type="button" class="adm-icon-btn" id="source-detail-close" data-tip="关闭" aria-label="关闭">
+          <span data-icon-slot="close"></span>
+        </button>
+      </div>
+      <div class="adm-modal-body adm-detail-body">
+        <div class="adm-detail-summary" id="source-detail-summary"></div>
+        <div class="adm-detail-toolbar">
+          <div class="adm-search-box">
+            <span data-icon-slot="search"></span>
+            <input type="text" class="adm-input" id="source-detail-q" placeholder="搜索节点名或协议…" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="adm-country-chips" id="source-detail-countries"></div>
+        </div>
+        <div class="adm-node-grid" id="source-detail-nodes"></div>
+        <div class="adm-pager" id="source-detail-pager"></div>
+      </div>
+      <div class="adm-modal-foot">
+        <div class="adm-detail-foot-actions" id="source-detail-actions"></div>
+        <button type="button" class="adm-btn adm-btn-primary" id="source-detail-done">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：订阅详情（来源跟随状态 + 链接操作 + 多列节点卡片） -->
+  <div id="admin-sub-detail-modal" class="adm-modal-backdrop" hidden>
+    <div class="adm-modal adm-modal-xl" role="dialog" aria-modal="true" aria-labelledby="sub-detail-title">
+      <div class="adm-modal-head">
+        <div>
+          <div class="adm-detail-title-row">
+            <h3 id="sub-detail-title">订阅详情</h3>
+            <div class="adm-cell-tags" id="sub-detail-badges"></div>
+          </div>
+          <p class="adm-muted" id="sub-detail-subtitle">—</p>
+        </div>
+        <button type="button" class="adm-icon-btn" id="sub-detail-close" data-tip="关闭" aria-label="关闭">
+          <span data-icon-slot="close"></span>
+        </button>
+      </div>
+      <div class="adm-modal-body adm-detail-body">
+        <div class="adm-sub-links" id="sub-detail-links"></div>
+        <div class="adm-sub-source-pills" id="sub-detail-sources"></div>
+        <div class="adm-detail-toolbar">
+          <div class="adm-search-box">
+            <span data-icon-slot="search"></span>
+            <input type="text" class="adm-input" id="sub-detail-q" placeholder="筛选节点名、协议或来源…" autocomplete="off" spellcheck="false">
+          </div>
+          <span class="adm-muted" id="sub-detail-node-count">0 个节点</span>
+        </div>
+        <div class="adm-node-grid" id="sub-detail-nodes"></div>
+      </div>
+      <div class="adm-modal-foot">
+        <button type="button" class="adm-btn adm-btn-ghost" id="sub-detail-rotate-btn">重置订阅链接</button>
+        <button type="button" class="adm-btn adm-btn-primary" id="sub-detail-done">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 悬浮提示、图表悬浮卡片与 Toast 容器 -->
+  <div id="adm-tooltip" class="adm-tooltip" hidden></div>
+  <div id="adm-chart-popover" class="adm-chart-popover" role="tooltip" hidden></div>
+  <div id="adm-toasts" class="adm-toasts" aria-live="polite"></div>
+</body>
+</html>

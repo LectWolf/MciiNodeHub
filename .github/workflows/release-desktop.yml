@@ -1,0 +1,169 @@
+name: Release Desktop (Windows)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (SemVer without v prefix, e.g. 0.2.0)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark as prerelease'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Resolve release version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $v = "${{ github.event.inputs.version }}".TrimStart('v', 'V')
+          } else {
+            $v = "${{ github.ref_name }}".TrimStart('v', 'V')
+          }
+          if ($v -notmatch '^\d+\.\d+\.\d+([\-+][A-Za-z0-9._-]+)?$') {
+            throw "Invalid SemVer version: $v"
+          }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=v$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          # Sync version into package.json, src-tauri/tauri.conf.json and src-tauri/Cargo.toml
+          node -e "
+            const fs = require('fs');
+            const v = '$v';
+            for (const f of ['package.json', 'src-tauri/tauri.conf.json']) {
+              const obj = JSON.parse(fs.readFileSync(f, 'utf8'));
+              obj.version = v;
+              fs.writeFileSync(f, JSON.stringify(obj, null, 2) + '\n');
+            }
+            const cargoPath = 'src-tauri/Cargo.toml';
+            let cargo = fs.readFileSync(cargoPath, 'utf8');
+            cargo = cargo.replace(/^version = \"[^\"]+\"/m, 'version = \"' + v + '\"');
+            fs.writeFileSync(cargoPath, cargo);
+          "
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Run Node & Rust unit tests
+        run: |
+          npm test
+          npm run test:rust
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build Windows Desktop Bundle
+        shell: pwsh
+        run: |
+          cargo tauri build --manifest-path src-tauri/Cargo.toml --bundles nsis
+
+      - name: Prepare Release Artifacts & SHA-256 Checksums
+        id: artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          $portableSrc = "src-tauri/target/release/mcii-desktop.exe"
+          $portableDst = "dist-release/MCII-Desktop-Windows-x64-Portable.exe"
+          Copy-Item $portableSrc $portableDst -Force
+
+          $nsis = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($nsis) {
+            Copy-Item $nsis.FullName "dist-release/MCII-Desktop-Windows-x64-Setup.exe" -Force
+          }
+
+          $lines = @()
+          $primaryHash = ""
+          $primaryFile = "MCII-Desktop-Windows-x64-Portable.exe"
+          Get-ChildItem -Path dist-release -Filter "*.exe" | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
+            $lines += "$h  $($_.Name)"
+            if ($_.Name -eq "MCII-Desktop-Windows-x64-Portable.exe") {
+              $primaryHash = $h
+            }
+          }
+          $lines | Out-File -FilePath "dist-release/SHA256SUMS.txt" -Encoding ascii
+          $notes = @(
+            "MCII 节点共享 Windows 桌面端 v${{ steps.ver.outputs.version }}",
+            "",
+            "SHA256: $primaryHash",
+            "Primary-Asset: $primaryFile"
+          ) -join "`n"
+          $notes | Out-File -FilePath "dist-release/RELEASE_NOTES.txt" -Encoding utf8
+          "primary_hash=$primaryHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "primary_file=$primaryFile" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: MCII 节点共享 ${{ steps.ver.outputs.tag }}
+          body_path: dist-release/RELEASE_NOTES.txt
+          generate_release_notes: true
+          prerelease: ${{ github.event.inputs.prerelease == 'true' }}
+          files: |
+            dist-release/*.exe
+            dist-release/SHA256SUMS.txt
+
+      - name: Optional Upload to Cloudflare R2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
+          R2_OBJECT_PREFIX: ${{ vars.R2_OBJECT_PREFIX || 'releases' }}
+          PRIMARY_HASH: ${{ steps.artifacts.outputs.primary_hash }}
+          PRIMARY_FILE: ${{ steps.artifacts.outputs.primary_file }}
+        run: |
+          node --input-type=module -e "
+            import { uploadToR2 } from './src/release-dist.js';
+            const required = ['R2_ACCOUNT_ID','R2_BUCKET','R2_ACCESS_KEY_ID','R2_SECRET_ACCESS_KEY','R2_PUBLIC_BASE_URL'];
+            if (required.some(k => !process.env[k])) {
+              console.log('R2 secrets not configured, skipping R2 upload.');
+              process.exit(0);
+            }
+            const res = await uploadToR2('dist-release/' + process.env.PRIMARY_FILE, {
+              fileName: process.env.PRIMARY_FILE,
+              sha256: process.env.PRIMARY_HASH,
+              config: {
+                r2AccountId: process.env.R2_ACCOUNT_ID,
+                r2Bucket: process.env.R2_BUCKET,
+                r2AccessKeyId: process.env.R2_ACCESS_KEY_ID,
+                r2SecretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
+                r2PublicBaseUrl: process.env.R2_PUBLIC_BASE_URL,
+                r2ObjectPrefix: process.env.R2_OBJECT_PREFIX
+              }
+            });
+            console.log('Uploaded to Cloudflare R2:', res.publicUrl);
+          "

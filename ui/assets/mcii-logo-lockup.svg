@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 64" fill="none">
+  <defs>
+    <linearGradient id="mcii-l-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f1b1d"/>
+      <stop offset="55%" stop-color="#112724"/>
+      <stop offset="100%" stop-color="#0b1517"/>
+    </linearGradient>
+    <linearGradient id="mcii-l-ring" x1="10" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="mcii-l-arc" x1="16" y1="16" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6ee7b7"/>
+      <stop offset="50%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#mcii-l-bg)"/>
+  <rect x="4.75" y="4.75" width="54.5" height="54.5" rx="15.25" stroke="url(#mcii-l-ring)" stroke-width="1.5"/>
+  <path d="M17 44V21.5L32 34.5L47 21.5V44" stroke="url(#mcii-l-arc)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M32 34.5V46.5" stroke="#34d399" stroke-width="4.5" stroke-linecap="round"/>
+  <circle cx="17" cy="20" r="4.2" fill="#ecfdf5" stroke="#10b981" stroke-width="2.2"/>
+  <circle cx="47" cy="20" r="4.2" fill="#ecfdf5" stroke="#10b981" stroke-width="2.2"/>
+  <circle cx="32" cy="46.5" r="4.8" fill="#34d399" stroke="#ecfdf5" stroke-width="2"/>
+  <circle cx="17" cy="44" r="3" fill="#10b981"/>
+  <circle cx="47" cy="44" r="3" fill="#10b981"/>
+
+  <!-- Geometric MCII Wordmark -->
+  <g fill="#10b981">
+    <!-- M -->
+    <path d="M78 44V20H84.4L93 33.4L101.6 20H108V44H102.2V29.6L94.6 41.2H91.4L83.8 29.6V44H78Z"/>
+    <!-- C -->
+    <path d="M130.5 44.5C122.4 44.5 116.8 39.2 116.8 32C116.8 24.8 122.4 19.5 130.5 19.5C135.8 19.5 140 21.9 142.1 26L136.7 28.6C135.4 26.1 133.2 24.8 130.4 24.8C125.9 24.8 123 27.8 123 32C123 36.2 125.9 39.2 130.4 39.2C133.3 39.2 135.6 37.8 136.8 35.2L142.2 37.7C140 42 135.8 44.5 130.5 44.5Z"/>
+    <!-- I -->
+    <rect x="150" y="20" width="6.2" height="24" rx="1.2"/>
+    <!-- I -->
+    <rect x="164.2" y="20" width="6.2" height="24" rx="1.2"/>
+  </g>
+  <!-- Accent node dot & sub label -->
+  <circle cx="182" cy="24" r="3" fill="#34d399"/>
+  <text x="190" y="37" fill="#64748b" font-family="Segoe UI Variable Text, Segoe UI, sans-serif" font-size="13" font-weight="600" letter-spacing="0.06em">HUB</text>
+</svg>

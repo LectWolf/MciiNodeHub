@@ -1,5 +1,10 @@
 node_modules/
 .env
+.env.prod
 .local/
 playwright-report/
 test-results/
+dist-release/
+data/releases/
+src-tauri/target/
+docs/Gemini-提示词.md

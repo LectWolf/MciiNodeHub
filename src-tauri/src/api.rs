@@ -1,0 +1,436 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use reqwest::redirect::Policy;
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, IF_NONE_MATCH};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tauri::{AppHandle, Manager, Theme, WebviewWindow};
+use tokio::sync::Mutex;
+use url::Url;
+
+#[cfg(debug_assertions)]
+const DEFAULT_ORIGIN: &str = "http://127.0.0.1:8764";
+#[cfg(not(debug_assertions))]
+const DEFAULT_ORIGIN: &str = "https://proxy.mcii.cc";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AppearanceFile {
+    theme: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DesktopSettings {
+    pub test_concurrency: usize,
+    pub mixed_port: u16,
+    pub outbound_mode: String,
+    pub close_behavior: CloseBehavior,
+    pub update_source: String,
+    pub update_repo: String,
+    pub auto_check_update: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseBehavior {
+    #[default]
+    Ask,
+    Tray,
+    Exit,
+}
+
+impl Default for DesktopSettings {
+    fn default() -> Self {
+        Self {
+            test_concurrency: 32,
+            mixed_port: 17890,
+            outbound_mode: "rule".to_string(),
+            close_behavior: CloseBehavior::Ask,
+            update_source: "auto".to_string(),
+            update_repo: crate::updater::DEFAULT_REPO.to_string(),
+            auto_check_update: true,
+        }
+    }
+}
+
+fn valid_github_repo(value: &str) -> bool {
+    let mut parts = value.split('/');
+    let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !owner.is_empty()
+        && !repo.is_empty()
+        && owner.len() <= 64
+        && repo.len() <= 100
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+impl DesktopSettings {
+    pub fn sanitized(mut self) -> Self {
+        self.test_concurrency = self.test_concurrency.clamp(4, 64);
+        if self.mixed_port > 0 && self.mixed_port < 1024 {
+            self.mixed_port = 17890;
+        }
+        if !matches!(self.outbound_mode.as_str(), "rule" | "global" | "direct") {
+            self.outbound_mode = "rule".to_string();
+        }
+        if !matches!(
+            self.update_source.as_str(),
+            "auto" | "official" | "ghfast" | "gh-proxy" | "ghproxy-net"
+        ) {
+            self.update_source = "auto".to_string();
+        }
+        let repo = self.update_repo.trim().to_string();
+        self.update_repo = if valid_github_repo(&repo) {
+            repo
+        } else {
+            crate::updater::DEFAULT_REPO.to_string()
+        };
+        self
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub origin: Url,
+    pub data_dir: PathBuf,
+    pub client: reqwest::Client,
+    pub session: Arc<Mutex<Option<String>>>,
+    pub theme: Arc<Mutex<String>>,
+    pub theme_lock: Arc<Mutex<()>>,
+    pub engine: Arc<crate::engine::Engine>,
+    pub settings: Arc<Mutex<DesktopSettings>>,
+    pub proxy: Arc<crate::proxy::ProxyManager>,
+}
+
+pub fn resolve_origin() -> Result<Url, String> {
+    let raw = std::env::var("MCII_API_URL").unwrap_or_else(|_| DEFAULT_ORIGIN.to_string());
+    let parsed = Url::parse(&raw).map_err(|_| "MCII API 地址无效".to_string())?;
+    let host = parsed.host_str().unwrap_or_default();
+    let valid_scheme = matches!(parsed.scheme(), "https" | "http");
+    let valid_http = parsed.scheme() != "http" || host == "127.0.0.1";
+    if !valid_scheme || !parsed.username().is_empty() || parsed.password().is_some() || !valid_http {
+        return Err("MCII API 必须使用 HTTPS 或本机地址".to_string());
+    }
+    Ok(parsed)
+}
+
+pub fn resolve_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Ok(profile) = std::env::var("MCII_DESKTOP_TEST_PROFILE") {
+        if !profile.trim().is_empty() {
+            let dir = PathBuf::from(profile);
+            std::fs::create_dir_all(&dir).map_err(|e| format!("创建测试目录失败: {e}"))?;
+            return Ok(dir);
+        }
+    }
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("无法获取应用数据目录: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建应用数据目录失败: {e}"))?;
+    Ok(dir)
+}
+
+pub fn build_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("初始化网络客户端失败: {e}"))
+}
+
+#[cfg(windows)]
+fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB};
+
+    unsafe {
+        let mut in_blob = CRYPT_INTEGER_BLOB {
+            cbData: plain.len() as u32,
+            pbData: plain.as_ptr() as *mut u8,
+        };
+        let mut out_blob = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: std::ptr::null_mut(),
+        };
+        let ok = CryptProtectData(
+            &mut in_blob,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+            &mut out_blob,
+        );
+        if ok == 0 {
+            return Err("会话加密失败".to_string());
+        }
+        let encrypted = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize).to_vec();
+        LocalFree(out_blob.pbData as _);
+        Ok(encrypted)
+    }
+}
+
+#[cfg(windows)]
+fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
+
+    unsafe {
+        let mut in_blob = CRYPT_INTEGER_BLOB {
+            cbData: cipher.len() as u32,
+            pbData: cipher.as_ptr() as *mut u8,
+        };
+        let mut out_blob = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: std::ptr::null_mut(),
+        };
+        let ok = CryptUnprotectData(
+            &mut in_blob,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+            &mut out_blob,
+        );
+        if ok == 0 {
+            return Err("会话解密失败".to_string());
+        }
+        let plain = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize).to_vec();
+        LocalFree(out_blob.pbData as _);
+        Ok(plain)
+    }
+}
+
+#[cfg(not(windows))]
+fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
+    Ok(plain.to_vec())
+}
+
+#[cfg(not(windows))]
+fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
+    Ok(cipher.to_vec())
+}
+
+pub fn restore_session(data_dir: &Path) -> Option<String> {
+    let bytes = std::fs::read(data_dir.join("session.enc")).ok()?;
+    let plain = dpapi_unprotect(&bytes).ok()?;
+    let token = String::from_utf8(plain).ok()?;
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
+}
+
+pub async fn save_session(state: &AppState, token: Option<String>) -> Result<(), String> {
+    let mut guard = state.session.lock().await;
+    *guard = token.clone();
+    let path = state.data_dir.join("session.enc");
+    match token {
+        None => {
+            let _ = tokio::fs::remove_file(path).await;
+            Ok(())
+        }
+        Some(value) => {
+            let encrypted = dpapi_protect(value.as_bytes())?;
+            tokio::fs::write(path, encrypted)
+                .await
+                .map_err(|e| format!("保存登录状态失败: {e}"))
+        }
+    }
+}
+
+pub fn restore_appearance(data_dir: &Path) -> String {
+    let path = data_dir.join("appearance.json");
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        if let Ok(parsed) = serde_json::from_str::<AppearanceFile>(&raw) {
+            if matches!(parsed.theme.as_str(), "system" | "light" | "dark") {
+                return parsed.theme;
+            }
+        }
+    }
+    "system".to_string()
+}
+
+pub fn restore_settings(data_dir: &Path) -> DesktopSettings {
+    let path = data_dir.join("settings.json");
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        if let Ok(parsed) = serde_json::from_str::<DesktopSettings>(&raw) {
+            return parsed.sanitized();
+        }
+    }
+    DesktopSettings::default()
+}
+
+pub async fn save_settings(state: &AppState, next: DesktopSettings) -> Result<DesktopSettings, String> {
+    let clean = next.sanitized();
+    let file = state.data_dir.join("settings.json");
+    let tmp = state.data_dir.join("settings.json.tmp");
+    let payload = serde_json::to_string_pretty(&clean)
+        .map_err(|e| format!("序列化设置失败: {e}"))?;
+    tokio::fs::write(&tmp, payload)
+        .await
+        .map_err(|e| format!("写入设置失败: {e}"))?;
+    tokio::fs::rename(&tmp, &file)
+        .await
+        .map_err(|e| format!("更新设置失败: {e}"))?;
+    *state.settings.lock().await = clean.clone();
+    Ok(clean)
+}
+
+pub fn apply_window_theme(window: &WebviewWindow, theme: &str) {
+    let target = match theme {
+        "light" => Some(Theme::Light),
+        "dark" => Some(Theme::Dark),
+        _ => None,
+    };
+    let _ = window.set_theme(target);
+}
+
+pub async fn set_appearance(
+    state: &AppState,
+    window: &WebviewWindow,
+    theme: String,
+) -> Result<String, String> {
+    if !matches!(theme.as_str(), "system" | "light" | "dark") {
+        return Err("未知的外观模式".to_string());
+    }
+    let _guard = state.theme_lock.lock().await;
+    let file = state.data_dir.join("appearance.json");
+    let tmp = state.data_dir.join("appearance.json.tmp");
+    let payload = serde_json::to_string(&AppearanceFile { theme: theme.clone() })
+        .map_err(|e| format!("序列化主题失败: {e}"))?;
+    tokio::fs::write(&tmp, payload)
+        .await
+        .map_err(|e| format!("写入主题配置失败: {e}"))?;
+    tokio::fs::rename(&tmp, &file)
+        .await
+        .map_err(|e| format!("更新主题配置失败: {e}"))?;
+    *state.theme.lock().await = theme.clone();
+    apply_window_theme(window, &theme);
+    Ok(theme)
+}
+
+pub fn validate_api_path(path: &str) -> Result<(), String> {
+    let valid_prefix = path.starts_with("/api/");
+    let valid_chars = path.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'/' | b'?' | b'=' | b'&' | b'%' | b'|' | b':' | b'.' | b'-')
+    });
+    if !valid_prefix || !valid_chars {
+        return Err("无效请求".to_string());
+    }
+    Ok(())
+}
+
+pub fn validate_uuid(id: &str) -> Result<&str, String> {
+    let bytes = id.as_bytes();
+    let valid = bytes.len() == 36
+        && bytes[8] == b'-'
+        && bytes[13] == b'-'
+        && bytes[18] == b'-'
+        && bytes[23] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit());
+    if !valid {
+        return Err("标识无效".to_string());
+    }
+    Ok(id)
+}
+
+pub async fn api_request_checked(
+    state: &AppState,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&Value>,
+    etag: Option<&str>,
+) -> Result<reqwest::Response, (Option<u16>, String)> {
+    validate_api_path(path).map_err(|m| (None, m))?;
+    let url = state
+        .origin
+        .join(path)
+        .map_err(|_| (None, "无效请求地址".to_string()))?;
+    let token = state.session.lock().await.clone();
+
+    let mut headers = HeaderMap::new();
+    if let Some(tok) = token {
+        let auth = HeaderValue::from_str(&format!("Bearer {tok}"))
+            .map_err(|_| (None, "会话凭证无效".to_string()))?;
+        headers.insert(AUTHORIZATION, auth);
+    }
+    if body.is_some() {
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    }
+    if let Some(tag) = etag {
+        if let Ok(val) = HeaderValue::from_str(tag) {
+            headers.insert(IF_NONE_MATCH, val);
+        }
+    }
+
+    let mut req = state.client.request(method, url).headers(headers);
+    if let Some(payload) = body {
+        req = req.json(payload);
+    }
+    let response = req.send().await.map_err(|e| {
+        let msg = if e.is_connect() {
+            format!("无法连接服务端（{}），请确认服务端已启动且地址可达", state.origin)
+        } else if e.is_timeout() {
+            "连接服务端超时，请检查网络或稍后重试".to_string()
+        } else {
+            format!("网络请求失败: {e}")
+        };
+        (None, msg)
+    })?;
+
+    let status = response.status();
+    if !status.is_success() && status.as_u16() != 304 {
+        let code = status.as_u16();
+        let msg = match response.json::<Value>().await {
+            Ok(data) => data
+                .get("error")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("请求失败 (HTTP {code})")),
+            Err(_) => format!("请求失败 (HTTP {code})"),
+        };
+        return Err((Some(code), msg));
+    }
+    Ok(response)
+}
+
+pub async fn api_request(
+    state: &AppState,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&Value>,
+    etag: Option<&str>,
+) -> Result<reqwest::Response, String> {
+    api_request_checked(state, method, path, body, etag)
+        .await
+        .map_err(|(_, msg)| msg)
+}
+
+pub async fn api_json(
+    state: &AppState,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<Value, String> {
+    let response = api_request(state, method, path, body, None).await?;
+    response
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("解析响应失败: {e}"))
+}

@@ -1,0 +1,71 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=768MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - max_connections=60
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mcii}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
+      POSTGRES_DB: ${POSTGRES_DB:-mcii}
+    volumes:
+      - mcii_pgdata:/var/lib/postgresql/data
+    mem_limit: 768m
+    cpus: "1.0"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mcii} -d ${POSTGRES_DB:-mcii}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru", "--save", "", "--appendonly", "no"]
+    mem_limit: 320m
+    cpus: "0.5"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  mcii-hub:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env.prod
+    environment:
+      MCII_LISTEN_HOST: 0.0.0.0
+      MCII_PORT: "8764"
+      MCII_DATABASE_URL: postgresql://${POSTGRES_USER:-mcii}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mcii}
+      MCII_REDIS_URL: redis://redis:6379/0
+      MCII_SERVE_WEB: "1"
+      NODE_OPTIONS: --max-old-space-size=512
+    volumes:
+      - mcii_releases:/app/data/releases
+    ports:
+      - "127.0.0.1:8764:8764"
+    mem_limit: 640m
+    cpus: "1.5"
+
+volumes:
+  mcii_pgdata:
+  mcii_releases:

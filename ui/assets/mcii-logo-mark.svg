@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="mcii-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f1b1d"/>
+      <stop offset="55%" stop-color="#112724"/>
+      <stop offset="100%" stop-color="#0b1517"/>
+    </linearGradient>
+    <linearGradient id="mcii-ring" x1="10" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="mcii-arc" x1="16" y1="16" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6ee7b7"/>
+      <stop offset="50%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded badge base -->
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#mcii-bg)"/>
+  <rect x="4.75" y="4.75" width="54.5" height="54.5" rx="15.25" stroke="url(#mcii-ring)" stroke-width="1.5"/>
+
+  <!-- Converging node paths forming an unmistakable M-hub silhouette -->
+  <path d="M17 44V21.5L32 34.5L47 21.5V44" stroke="url(#mcii-arc)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M32 34.5V46.5" stroke="#34d399" stroke-width="4.5" stroke-linecap="round"/>
+
+  <!-- Source nodes (top left, top right) and center hub -->
+  <circle cx="17" cy="20" r="4.2" fill="#ecfdf5" stroke="#10b981" stroke-width="2.2"/>
+  <circle cx="47" cy="20" r="4.2" fill="#ecfdf5" stroke="#10b981" stroke-width="2.2"/>
+  <circle cx="32" cy="46.5" r="4.8" fill="#34d399" stroke="#ecfdf5" stroke-width="2"/>
+  <circle cx="17" cy="44" r="3" fill="#10b981"/>
+  <circle cx="47" cy="44" r="3" fill="#10b981"/>
+</svg>

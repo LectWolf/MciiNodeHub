@@ -3,7 +3,7 @@ import { request } from 'node:https';
 import { isIP } from 'node:net';
 import { readFileSync } from 'node:fs';
 import ipaddr from 'ipaddr.js';
-import { HttpError, maxBody } from './nodes.js';
+import { HttpError, maxBody, parseQuota } from './nodes.js';
 
 const v4 = [];
 const v6 = [];
@@ -37,8 +37,9 @@ export function validatedUpstream(value) {
   if (typeof value !== 'string' || value.length>8000) throw new HttpError(422,'订阅地址无效');
   let url;
   try { url=new URL(value); } catch { throw new HttpError(422,'订阅地址无效'); }
-  if (url.protocol!=='https:' || url.username || url.password || url.port && url.port!=='443') {
-    throw new HttpError(422,'请使用公网 HTTPS 订阅地址（443 端口）');
+  const portNum = url.port ? Number(url.port) : 443;
+  if (url.protocol!=='https:' || url.username || url.password || (portNum!==443 && (!Number.isInteger(portNum) || portNum<1024 || portNum>65535))) {
+    throw new HttpError(422,'请使用公网 HTTPS 订阅地址');
   }
   url.hash='';
   return url;
@@ -94,12 +95,12 @@ export async function fetchUpstream(value) {
             }
             buffers.push(chunk);
           });
-          response.on('end',()=>resolve({ body:Buffer.concat(buffers).toString('utf8') }));
+          response.on('end',()=>resolve({ body:Buffer.concat(buffers).toString('utf8'),quota:parseQuota(response.headers['subscription-userinfo']) }));
         });
         req.on('error',reject);
         req.end();
       });
-      if (!result.redirect) return result.body;
+      if (!result.redirect) return result;
       url=validatedUpstream(new URL(result.redirect,url).href);
     }
     throw new HttpError(502,'上游跳转次数过多');

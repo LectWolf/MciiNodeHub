@@ -88,8 +88,11 @@ export async function startLocalStack({ persistent=false, pgPort, redisPort }={}
       try { await exec(join(native,'bin','initdb.exe'),['-D',data,'-U',username,'-A','scram-sha-256','--pwfile',secret,'--locale=C','-E','UTF8'],options); }
       finally { await rm(secret,{force:true}); }
     }
-    await exec(pgctl,['-D',data,'-l',join(data,'local-server.log'),'-o',
-      `-h 127.0.0.1 -p ${databasePort} -c shared_buffers=32MB -c max_connections=16`,'-w','-t','15','start'],options);
+    // Keep the open log outside the data directory that Windows must sync during recovery.
+    const log=join(temporary ?? runtime,'postgres-local-server.log');
+    await exec(pgctl,['-D',data,'-l',log,'-o',
+      `-h 127.0.0.1 -p ${databasePort} -c shared_buffers=32MB -c max_connections=16`,'-w','-t','45','start'],
+      {...options,timeout:50000});
     running=true;
     const client=new Client({host:'127.0.0.1',port:databasePort,user:username,password,database:'postgres'});
     await client.connect();

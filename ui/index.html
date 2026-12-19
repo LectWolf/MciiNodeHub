@@ -3,54 +3,116 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' ipc: http://ipc.localhost https://ipc.localhost; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; object-src 'none'; base-uri 'none'">
   <title>MCII 节点共享</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="icon" href="favicon.ico" sizes="any">
   <link rel="stylesheet" href="style.css">
+  <script src="tauri.js" defer></script>
   <script src="web.js" defer></script>
+  <script src="icons.js" defer></script>
+  <script src="flags.js" defer></script>
+  <script src="components.js" defer></script>
+  <script src="pagination.js" defer></script>
+  <script src="qr.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
-  <header class="titlebar">
-    <div class="titlebar-brand"><span class="mark mark-small" aria-hidden="true">M</span><span>MCII 节点共享</span></div>
+  <header class="titlebar" data-tauri-drag-region>
+    <div class="titlebar-brand" data-tauri-drag-region>
+      <img src="assets/mcii-logo-mark.svg" alt="" width="22" height="22" class="brand-logo" data-tauri-drag-region>
+      <span class="brand-name" data-tauri-drag-region>MCII 节点共享</span>
+    </div>
     <div class="titlebar-actions">
       <div id="theme-control" class="theme-control">
-        <button type="button" id="theme-toggle" class="theme-toggle" aria-label="外观模式" aria-expanded="false" aria-controls="theme-menu">
-          <span id="theme-icon" class="theme-glyph" aria-hidden="true">◐</span>
+        <button type="button" id="theme-toggle" class="theme-toggle" aria-label="外观模式" aria-expanded="false" aria-controls="theme-menu" data-tip="外观模式">
+          <span id="theme-icon" class="theme-glyph" aria-hidden="true"></span>
         </button>
-        <div id="theme-menu" class="theme-menu" role="group" aria-label="选择外观模式" hidden>
-          <button type="button" data-theme-choice="system"><span class="theme-glyph" aria-hidden="true">◐</span>跟随系统</button>
-          <button type="button" data-theme-choice="light"><span class="theme-glyph" aria-hidden="true">☀</span>浅色</button>
-          <button type="button" data-theme-choice="dark"><span class="theme-glyph" aria-hidden="true">☾</span>深色</button>
+        <div id="theme-menu" class="theme-menu" role="menu" aria-label="选择外观模式" hidden>
+          <button type="button" role="menuitemradio" data-theme-choice="system" aria-checked="true">
+            <span class="theme-choice-icon" data-icon-slot="themeSystem" aria-hidden="true"></span>
+            <span>跟随系统</span>
+            <span class="theme-choice-check" data-icon-slot="check" aria-hidden="true"></span>
+          </button>
+          <button type="button" role="menuitemradio" data-theme-choice="light" aria-checked="false">
+            <span class="theme-choice-icon" data-icon-slot="themeLight" aria-hidden="true"></span>
+            <span>浅色</span>
+            <span class="theme-choice-check" data-icon-slot="check" aria-hidden="true"></span>
+          </button>
+          <button type="button" role="menuitemradio" data-theme-choice="dark" aria-checked="false">
+            <span class="theme-choice-icon" data-icon-slot="themeDark" aria-hidden="true"></span>
+            <span>深色</span>
+            <span class="theme-choice-check" data-icon-slot="check" aria-hidden="true"></span>
+          </button>
         </div>
       </div>
       <div class="window-controls" role="group" aria-label="窗口操作">
-        <button type="button" id="window-minimize" class="window-button" title="最小化" aria-label="最小化"><span class="window-glyph minimize-glyph" aria-hidden="true"></span></button>
-        <button type="button" id="window-maximize" class="window-button" title="最大化" aria-label="最大化"><span class="window-glyph maximize-glyph" aria-hidden="true"></span></button>
-        <button type="button" id="window-close" class="window-button window-close" title="关闭" aria-label="关闭"><span class="window-glyph close-glyph" aria-hidden="true"></span></button>
+        <button type="button" id="window-minimize" class="window-button" aria-label="最小化" data-tip="最小化"><span class="window-glyph" data-icon-slot="minimize" aria-hidden="true"></span></button>
+        <button type="button" id="window-maximize" class="window-button" aria-label="最大化" data-tip="最大化"><span class="window-glyph" id="window-maximize-glyph" aria-hidden="true"></span></button>
+        <button type="button" id="window-close" class="window-button window-close" aria-label="关闭" data-tip="关闭"><span class="window-glyph" data-icon-slot="close" aria-hidden="true"></span></button>
       </div>
     </div>
   </header>
-  <div id="chrome-error" class="notice bad chrome-error" role="alert" hidden></div>
+  <div id="toast-stack" class="toast-stack" role="region" aria-label="通知"></div>
+  <div id="context-menu" class="context-menu" aria-label="操作菜单" hidden></div>
 
   <main id="login" class="login-layout">
     <section class="login-intro" aria-labelledby="login-brand">
       <div class="orbit-art" aria-hidden="true"><i></i><i></i><i></i></div>
       <div class="login-intro-content">
-        <div class="mark" aria-hidden="true">M</div>
+        <div class="login-logo-row">
+          <img src="assets/mcii-logo-mark.svg" alt="" width="44" height="44" class="login-logo-mark">
+          <div class="login-logo-text">
+            <strong>MCII</strong>
+            <span>节点共享</span>
+          </div>
+        </div>
         <h1 id="login-brand">社区节点，<br>由你来组合。</h1>
-        <p>发现社区分享的订阅，在当前网络实测，再组合成自己的订阅。</p>
+        <p>浏览社区分享的节点来源，在当前网络实测连通性与延迟，再搭配分流规则组合成专属订阅。</p>
       </div>
     </section>
-    <form id="login-form" class="login-form">
+    <form id="login-form" class="login-form" autocomplete="off">
       <div class="login-heading">
-        <h2 id="auth-heading">登录账号</h2>
-        <p id="auth-caption">登录 MCII，管理你的来源和订阅。</p>
+        <div class="login-mobile-brand">
+          <img src="assets/mcii-logo-mark.svg" alt="" width="28" height="28">
+          <span>MCII 节点共享</span>
+        </div>
+        <h2 id="auth-heading">欢迎回来</h2>
+        <p id="auth-caption">登录后即可浏览节点、测速并组合你的订阅。</p>
       </div>
-      <label>账号<input name="username" autocomplete="username" required></label>
-      <label id="display-field" hidden>显示名<input name="displayName" maxlength="48"></label>
-      <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+      <div id="login-maintenance-banner" class="login-maintenance-banner" hidden></div>
+      <div id="auth-mode-tabs" class="segmented auth-mode-tabs" role="tablist" aria-label="登录方式" hidden>
+        <button type="button" class="is-active" data-auth-mode="login">密码登录</button>
+        <button type="button" data-auth-mode="emailLogin" id="auth-tab-email-login">邮箱登录</button>
+      </div>
+      <label id="username-field">账号<input name="username" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" required></label>
+      <label id="display-field" hidden>显示名<input name="displayName" maxlength="48" autocomplete="off" spellcheck="false"></label>
+      <label id="email-field" hidden>邮箱地址<input name="email" type="email" maxlength="254" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="name@example.com"></label>
+      <div id="email-code-field" class="auth-code-field" hidden>
+        <label>邮箱验证码
+          <div class="auth-code-row">
+            <input name="code" inputmode="numeric" maxlength="6" placeholder="6位数字验证码" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+            <button type="button" class="quiet compact-btn" id="auth-send-code">发送验证码</button>
+          </div>
+        </label>
+      </div>
+      <label id="password-field"><span id="password-field-label">密码</span><input name="password" type="password" autocomplete="new-password" required></label>
       <button class="primary" id="auth-submit" type="submit">登录</button>
-      <button type="button" class="link" id="switch-auth">创建账号</button>
+      <div class="oauth-choice" id="oauth-login" hidden>
+        <span class="oauth-divider">或使用第三方账号</span>
+        <div class="oauth-buttons">
+          <button type="button" class="quiet" data-oauth-provider="github" hidden>GitHub</button>
+          <button type="button" class="quiet" data-oauth-provider="linuxdo" hidden>LINUX DO</button>
+        </div>
+        <div class="oauth-wait" id="oauth-login-wait" hidden>
+          <p id="oauth-login-status" role="status"></p>
+          <button type="button" class="link" id="oauth-login-cancel">取消授权</button>
+        </div>
+      </div>
+      <div class="auth-links-row">
+        <button type="button" class="link" id="switch-auth">创建账号</button>
+        <button type="button" class="link" id="switch-reset" hidden>忘记密码</button>
+      </div>
       <p id="login-error" class="error" role="alert"></p>
     </form>
   </main>
@@ -58,83 +120,1142 @@
   <div id="shell" class="shell" hidden>
     <aside class="sidebar">
       <nav aria-label="主导航">
-        <button type="button" data-tab="discover" class="active" aria-current="page"><span class="nav-icon nav-discover" aria-hidden="true"></span><span>发现订阅</span></button>
-        <button type="button" data-tab="compose"><span class="nav-icon nav-compose" aria-hidden="true"></span><span>组合工作台</span><small id="basket-count"></small></button>
-        <button type="button" data-tab="publish"><span class="nav-icon nav-publish" aria-hidden="true"></span><span>发布来源</span></button>
-        <button type="button" data-tab="subscriptions"><span class="nav-icon nav-subscriptions" aria-hidden="true"></span><span>我的订阅</span></button>
+        <div class="nav-group-label">节点发现</div>
+        <button type="button" data-tab="discover" class="active" aria-current="page"><span class="nav-icon" data-icon-slot="discover" aria-hidden="true"></span><span>发现订阅</span></button>
+        <button type="button" data-tab="compose"><span class="nav-icon" data-icon-slot="compose" aria-hidden="true"></span><span>组合工作台</span><small id="basket-count"></small></button>
+        <div class="nav-group-label">本地代理</div>
+        <button type="button" data-tab="proxy"><span class="nav-icon" data-icon-slot="activity" aria-hidden="true"></span><span>代理与分流</span><small id="proxy-nav-badge" hidden></small></button>
+        <button type="button" data-tab="proxy-groups"><span class="nav-icon" data-icon-slot="layers" aria-hidden="true"></span><span>策略组</span></button>
+        <div class="nav-group-label">订阅与分享</div>
+        <button type="button" data-tab="subscriptions"><span class="nav-icon" data-icon-slot="subscriptions" aria-hidden="true"></span><span>我的订阅</span></button>
+        <button type="button" data-tab="publish"><span class="nav-icon" data-icon-slot="publish" aria-hidden="true"></span><span>发布来源</span></button>
+        <button type="button" data-tab="rules"><span class="nav-icon" data-icon-slot="rules" aria-hidden="true"></span><span>规则配置</span></button>
       </nav>
       <div class="sidebar-foot">
-        <div class="engine-status"><span class="status-dot" aria-hidden="true"></span><span id="engine-label" class="muted"></span></div>
-        <button type="button" class="quiet" id="install">安装 Mihomo</button>
-        <div class="account"><span class="avatar" id="account-avatar" aria-hidden="true"></span><span id="account"></span><button type="button" id="logout" class="link">退出</button></div>
+        <div class="engine-foot-row" id="engine-status-row">
+          <div class="engine-status"><span class="status-dot" aria-hidden="true"></span><span id="engine-label" class="muted"></span></div>
+          <button type="button" class="icon-btn" id="open-engine-modal" aria-label="管理或安装 Mihomo" data-tip="安装 / 管理 Mihomo">
+            <span data-icon-slot="cpu" aria-hidden="true"></span>
+          </button>
+        </div>
+        <div id="sidebar-proxy-mini" class="sidebar-proxy-mini" hidden>
+          <span class="status-dot is-on" aria-hidden="true"></span>
+          <span id="sidebar-proxy-text">代理运行中</span>
+        </div>
+        <div class="account">
+          <div id="account-menu" class="account-menu" aria-label="账号菜单" hidden>
+            <div class="account-menu-heading">
+              <strong id="account-menu-name"></strong>
+              <div class="account-menu-meta-row">
+                <small id="account-menu-user" class="muted"></small>
+                <button type="button" id="account-copy-id-btn" class="account-id-chip" data-tip="复制用户 ID，发给好友用于私密共享" aria-label="复制用户 ID">
+                  <span id="account-menu-id">ID #—</span>
+                  <span data-icon-slot="copy" aria-hidden="true"></span>
+                </button>
+              </div>
+            </div>
+            <button type="button" id="account-settings"><span data-icon-slot="settings"></span>系统设置</button>
+            <button type="button" id="account-tour"><span data-icon-slot="book"></span>使用教程</button>
+            <button type="button" id="account-theme"><span data-icon-slot="themeSystem"></span><span id="account-theme-text">切换外观</span></button>
+            <button type="button" id="logout" class="account-signout"><span data-icon-slot="back" id="logout-icon"></span><span id="logout-label">退出登录</span></button>
+          </div>
+          <button type="button" id="account-card-btn" class="account-profile-btn" aria-label="账号菜单" aria-controls="account-menu" aria-expanded="false">
+            <span class="avatar" id="account-avatar" aria-hidden="true"></span>
+            <span class="account-text"><span id="account"></span><small id="account-concurrency-hint" class="muted"></small></span>
+            <span id="account-update-dot" class="account-update-dot" hidden aria-hidden="true"></span>
+            <span data-icon-slot="chevronUp" aria-hidden="true"></span>
+          </button>
+        </div>
       </div>
     </aside>
-    <main class="workspace">
-      <div id="message" class="notice" role="status" hidden></div>
+
+    <main class="workspace" id="workspace">
+
+      <!-- Discover -->
       <section id="discover" class="view" aria-labelledby="discover-title">
         <header class="page-head">
-          <div><h1 id="discover-title">发现订阅</h1><p>浏览社区来源，选中一份或多份加入组合。</p></div>
-          <button type="button" class="quiet" id="reload">刷新目录</button>
+          <div>
+            <h1 id="discover-title">发现订阅</h1>
+            <p>筛选社区节点来源，点开详情按节点勾选加入工作台。</p>
+          </div>
+          <div class="page-head-actions">
+            <button type="button" class="quiet" id="reload">
+              <span data-icon-slot="refresh" aria-hidden="true"></span>
+              <span>刷新</span>
+            </button>
+          </div>
         </header>
+
+        <div class="filter-bar" aria-label="目录筛选">
+          <div class="filter-group">
+            <div class="country-picker" id="country-picker">
+              <button type="button" id="country-picker-btn" class="custom-select-trigger country-trigger" aria-haspopup="dialog" aria-expanded="false">
+                <span id="country-picker-label">国家 / 地区：全部</span>
+                <span data-icon-slot="chevronDown" aria-hidden="true"></span>
+              </button>
+              <div id="country-picker-panel" class="country-picker-panel" role="dialog" aria-label="选择出口国家或地区" hidden>
+                <div class="country-picker-head">
+                  <strong>国家 / 地区</strong>
+                  <button type="button" id="country-picker-clear" class="link">清空</button>
+                </div>
+                <div class="country-picker-search">
+                  <span data-icon-slot="search" aria-hidden="true"></span>
+                  <input type="text" id="country-picker-search" placeholder="搜索国家、地区或代码" aria-label="搜索国家、地区或代码" autocomplete="off" spellcheck="false">
+                </div>
+                <div id="country-picker-grid" class="country-picker-grid"></div>
+                <div class="country-picker-foot">
+                  <span id="country-picker-summary" class="muted">当前显示全部地区</span>
+                  <button type="button" id="country-picker-done" class="primary compact-btn">完成</button>
+                </div>
+              </div>
+            </div>
+            <div class="provider-picker" id="provider-picker">
+              <button type="button" id="provider-picker-btn" class="custom-select-trigger provider-trigger" aria-haspopup="listbox" aria-expanded="false">
+                <span id="provider-picker-label">提供者：全部</span>
+                <span data-icon-slot="chevronDown" aria-hidden="true"></span>
+              </button>
+              <div id="provider-picker-menu" class="provider-menu" hidden>
+                <div class="provider-menu-search">
+                  <span data-icon-slot="search" aria-hidden="true"></span>
+                  <input type="text" id="provider-search-input" placeholder="搜索提供者…" aria-label="搜索提供者" autocomplete="off" spellcheck="false">
+                </div>
+                <div id="provider-picker-list" class="provider-menu-list" role="listbox"></div>
+              </div>
+            </div>
+            <button type="button" id="filter-favorites-btn" class="quiet compact-btn toggle-chip" aria-pressed="false" data-tip="仅查看已收藏提供者的来源">
+              <span data-icon-slot="star" aria-hidden="true"></span>
+              <span>只看收藏</span>
+            </button>
+            <button type="button" id="filter-exclusive-btn" class="quiet compact-btn toggle-chip" aria-pressed="false" data-tip="仅查看自己发布或好友私密共享给你的来源">
+              <span data-icon-slot="lock" aria-hidden="true"></span>
+              <span>专属</span>
+            </button>
+          </div>
+          <div class="filter-group filter-group-right">
+            <div class="search-box compact">
+              <span class="search-icon" data-icon-slot="search" aria-hidden="true"></span>
+              <input type="text" id="discover-search" placeholder="筛选当前列表…" aria-label="筛选当前列表" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="custom-select-wrap compact-select" data-select-for="filter-sort">
+              <select id="filter-sort" class="native-select-sr" aria-label="排序方式">
+                <option value="availability">可用度优先</option>
+                <option value="updated">最近更新</option>
+                <option value="nodes">节点数量</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
         <div id="cards" class="cards"></div>
-        <div class="footer"><button type="button" id="more" class="quiet" hidden>加载更多</button><button type="button" id="import" class="primary" disabled>导入到工作台</button></div>
-      </section>
-      <section id="details" class="view" aria-labelledby="details-title" hidden>
-        <button type="button" id="details-back" class="link back-link">‹ 返回发现</button>
-        <header class="page-head">
-          <div><h1 id="details-title"></h1><p id="details-subtitle"></p></div>
-          <button type="button" class="primary" id="details-import">加入工作台</button>
-        </header>
-        <div id="details-overview" class="detail-overview"></div>
-        <div class="detail-section-head">
-          <div><h2>节点列表</h2><p id="details-sampling" class="muted"></p></div>
-          <p class="muted" id="web-test-hint" hidden>单节点测速在桌面版运行</p>
-        </div>
-        <div id="details-nodes" class="table detail-table" role="table" aria-label="节点与测速"></div>
-        <div class="toolbar pagination">
-          <button type="button" id="details-prev" class="quiet">上一页</button>
-          <span id="details-page" class="muted"></span>
-          <button type="button" id="details-next" class="quiet">下一页</button>
+        <div class="footer">
+          <button type="button" id="more" class="quiet" hidden>加载更多</button>
+          </div>
+        <div id="discover-batch" class="discover-batch" role="toolbar" aria-label="批量操作" hidden>
+          <button type="button" id="batch-all" class="icon-btn" data-tip="全选当前列表" aria-label="全选当前列表"><span data-icon-slot="check"></span></button>
+          <button type="button" id="batch-invert" class="icon-btn" data-tip="反选当前列表" aria-label="反选当前列表"><span data-icon-slot="rotateCcw"></span></button>
+          <button type="button" id="batch-test" class="icon-btn" data-tip="测速所选来源" aria-label="测速所选来源"><span data-icon-slot="bolt"></span></button>
+          <button type="button" id="import" class="icon-btn" data-tip="选择节点并导入" aria-label="选择节点并导入" disabled><span data-icon-slot="compose"></span></button>
+          <span id="batch-count"></span>
+          <button type="button" id="discover-test-cancel" class="icon-btn" aria-label="取消测速" data-tip="取消测速" hidden><span data-icon-slot="stop" aria-hidden="true"></span></button>
+          <span id="batch-progress" hidden></span>
+          <button type="button" id="batch-clear" class="icon-btn batch-close" data-tip="关闭并清空选择" aria-label="关闭并清空选择"><span data-icon-slot="close"></span></button>
         </div>
       </section>
+
+      <!-- Source Details -->
+      <section id="details" class="view details-view" aria-labelledby="details-title" hidden>
+        <div class="details-sticky-top">
+          <div class="details-header-bar">
+            <div class="details-header-left">
+              <button type="button" id="details-back" class="icon-btn back-icon-only" aria-label="返回发现订阅" data-tip="返回发现订阅">
+                <span data-icon-slot="back" aria-hidden="true"></span>
+              </button>
+              <div class="details-title-block">
+                <div class="details-title-inline">
+                  <h1 id="details-title"></h1>
+                  <span id="details-private-pill" class="card-private-pill" hidden></span>
+                  <button type="button" id="details-fav-btn" class="icon-btn fav-btn" aria-label="收藏提供者" aria-pressed="false" data-tip="收藏该提供者">
+                    <span data-icon-slot="star" aria-hidden="true"></span>
+                  </button>
+                </div>
+                <p id="details-subtitle" class="details-meta-line"></p>
+              </div>
+            </div>
+          </div>
+
+          <div class="details-summary-strip">
+            <div class="summary-pills" id="details-summary-pills"></div>
+            <div class="summary-actions">
+              <span class="muted web-hint" id="web-test-hint" hidden>单节点测速请在桌面端体验</span>
+            </div>
+          </div>
+
+          <div id="details-overview" class="detail-overview" hidden></div>
+
+          <button type="button" id="details-stats-toggle" class="stats-drawer-handle" aria-expanded="false" aria-controls="details-overview" aria-label="展开统计" data-tip="展开统计">
+            <span class="stats-handle-line" aria-hidden="true"></span>
+            <span class="stats-handle-pill">
+              <span class="stats-chevron" data-icon-slot="chevronDown" aria-hidden="true"></span>
+            </span>
+            <span class="stats-handle-line" aria-hidden="true"></span>
+          </button>
+
+          <div class="details-filter-bar">
+            <div class="details-batch-tools">
+              <div class="country-picker" id="details-country-picker">
+                <button type="button" id="details-country-picker-btn" class="custom-select-trigger country-trigger" aria-haspopup="dialog" aria-expanded="false">
+                  <span id="details-country-picker-label">国家 / 地区：全部</span>
+                  <span data-icon-slot="chevronDown" aria-hidden="true"></span>
+                </button>
+                <div id="details-country-picker-panel" class="country-picker-panel" role="dialog" aria-label="筛选节点国家或地区" hidden>
+                  <div class="country-picker-head">
+                    <strong>按出口国家 / 地区筛选节点</strong>
+                    <button type="button" id="details-country-picker-clear" class="link">清空</button>
+                  </div>
+                  <div class="country-picker-search">
+                    <span data-icon-slot="search" aria-hidden="true"></span>
+                    <input type="text" id="details-country-picker-search" placeholder="搜索国家、地区或代码" aria-label="搜索国家、地区或代码" autocomplete="off" spellcheck="false">
+                  </div>
+                  <div id="details-country-picker-grid" class="country-picker-grid"></div>
+                  <div class="country-picker-foot">
+                    <span id="details-country-picker-summary" class="muted">当前显示全部地区</span>
+                    <button type="button" id="details-country-picker-done" class="primary compact-btn">完成</button>
+                  </div>
+                </div>
+              </div>
+              <div class="search-box compact">
+                <span class="search-icon" data-icon-slot="search" aria-hidden="true"></span>
+                <input type="text" id="details-node-filter" placeholder="筛选当前页节点或协议…" aria-label="筛选节点">
+              </div>
+            </div>
+            <span id="details-sampling" class="muted details-sampling"></span>
+          </div>
+        </div>
+
+        <div id="details-nodes" class="node-grid" role="list" aria-label="节点列表与测速"></div>
+
+        <div class="details-bottom-bar" id="details-pagination"></div>
+        <div id="details-batch" class="discover-batch" role="toolbar" aria-label="节点批量操作" hidden>
+          <button type="button" id="details-all" class="icon-btn" data-tip="全选当前列表" aria-label="全选当前列表"><span data-icon-slot="check"></span></button>
+          <button type="button" id="details-invert" class="icon-btn" data-tip="反选当前列表" aria-label="反选当前列表"><span data-icon-slot="rotateCcw"></span></button>
+          <button type="button" id="details-test" class="icon-btn" aria-label="测速所选节点" data-tip="测速所选节点"><span data-icon-slot="bolt" aria-hidden="true"></span></button>
+          <button type="button" id="details-import" class="icon-btn" aria-label="加入工作台" data-tip="加入工作台" disabled><span data-icon-slot="compose" aria-hidden="true"></span></button>
+          <button type="button" id="details-test-cancel" class="icon-btn" aria-label="取消测速" data-tip="取消测速" hidden><span data-icon-slot="stop" aria-hidden="true"></span></button>
+          <span id="details-picked-count"></span>
+          <span id="details-test-progress" role="status" hidden></span>
+          <button type="button" id="details-clear" class="icon-btn batch-close" data-tip="关闭并清空选择" aria-label="关闭并清空选择"><span data-icon-slot="close"></span></button>
+        </div>
+      </section>
+
+      <!-- Compose Workspace -->
       <section id="compose" class="view" aria-labelledby="compose-title" hidden>
-        <header class="page-head"><div><h1 id="compose-title">组合工作台</h1><p>在本机测试节点，保留适合当前网络的配置。</p></div></header>
-        <div id="loaded" class="source-list"></div>
+        <header class="page-head compose-head">
+          <div>
+            <h1 id="compose-title">组合工作台</h1>
+            <p id="compose-subtitle">按来源或节点管理已选组合，测速并保存为专属订阅。</p>
+          </div>
+          <div class="compose-head-tools">
+            <div class="segmented view-switcher" role="tablist" aria-label="工作台视图">
+              <button type="button" class="seg-btn is-active" data-compose-view="sources" role="tab" aria-selected="true">
+                <span data-icon-slot="grid" aria-hidden="true"></span>
+                <span>按来源</span>
+              </button>
+              <button type="button" class="seg-btn" data-compose-view="nodes" role="tab" aria-selected="false">
+                <span data-icon-slot="list" aria-hidden="true"></span>
+                <span>全部已选节点</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <div id="compose-status-banner" class="compose-alert-banner" hidden></div>
+
         <div class="toolbar composition-actions">
-          <button type="button" id="test-composition" class="primary">本机测试并回报</button>
-          <button type="button" id="remove-failed" class="quiet">一键移除失败</button>
-          <button type="button" id="restore-nodes" class="quiet">恢复已移除</button>
-          <span id="workspace-count" class="muted"></span>
+          <div class="composition-actions-left">
+            <span id="workspace-count" class="workspace-count-pill"></span>
+            <button type="button" id="remove-failed" class="quiet compact-btn" hidden>清理不可用</button>
+            <button type="button" id="remove-invalid" class="quiet compact-btn" hidden>清理失效项</button>
+          </div>
+          <div class="composition-actions-right">
+            <button type="button" id="test-composition" class="quiet">
+              <span data-icon-slot="bolt" aria-hidden="true"></span>
+              <span>测速全部节点</span>
+            </button>
+            <button type="button" id="compose-test-cancel" class="quiet" hidden>取消测速</button>
+          </div>
         </div>
-        <div id="composition-progress" class="progress" hidden><progress></progress><span></span></div>
-        <div id="nodes" class="table"></div>
-        <div class="toolbar pagination"><button type="button" id="prev-node" class="quiet">上一页</button><span id="node-page" class="muted"></span><button type="button" id="next-node" class="quiet">下一页</button></div>
-        <form id="save-form" class="panel toolbar">
-          <input name="title" placeholder="订阅名称" aria-label="订阅名称" maxlength="80" required>
-          <select name="existing" aria-label="覆盖哪个订阅"><option value="">创建新订阅</option></select>
-          <button class="primary" type="submit">生成订阅链接</button>
-          <button type="button" class="quiet" id="export">导出 YAML</button>
+
+        <div id="composition-progress" class="custom-progress-wrap" hidden>
+          <div class="custom-progress-track"><div class="custom-progress-fill" id="composition-progress-fill"></div></div>
+          <span class="custom-progress-label" id="composition-progress-text"></span>
+        </div>
+
+        <div id="compose-sources-view" class="compose-sources-grid"></div>
+        <div id="compose-nodes-view" hidden>
+          <div id="nodes" class="node-grid compact-node-grid" role="list" aria-label="全部已选节点"></div>
+          <div class="pagination-wrap" id="compose-pagination"></div>
+        </div>
+
+        <form id="save-form" class="panel save-bar" autocomplete="off">
+          <div class="save-bar-fields">
+            <input name="title" placeholder="为组合订阅起个名字" aria-label="订阅名称" maxlength="80" required>
+            <div class="custom-select-wrap" data-select-for="save-existing">
+              <select id="save-existing" name="existing" aria-label="保存方式" class="native-select-sr"><option value="">保存为新订阅</option></select>
+            </div>
+            <div class="custom-select-wrap" data-select-for="save-profile">
+              <select id="save-profile" name="profileId" aria-label="绑定规则配置" class="native-select-sr"><option value="0">官方默认规则</option></select>
+            </div>
+          </div>
+          <div class="save-bar-actions">
+            <button type="button" class="quiet" id="start-proxy-from-compose">
+              <span data-icon-slot="play" aria-hidden="true"></span>
+              <span>启用代理</span>
+            </button>
+            <button type="button" class="quiet" id="export">
+              <span data-icon-slot="download" aria-hidden="true"></span>
+              <span>下载 YAML</span>
+            </button>
+            <button class="primary" type="submit">
+              <span data-icon-slot="save" aria-hidden="true"></span>
+              <span>保存订阅</span>
+            </button>
+          </div>
         </form>
       </section>
+
+      <!-- Proxy Runtime & System Proxy / TUN Control -->
+      <section id="proxy" class="view" aria-labelledby="proxy-title" hidden>
+        <header class="page-head">
+          <div>
+            <h1 id="proxy-title">代理与分流</h1>
+            <p>控制本地代理内核、出站模式与系统网络接管。</p>
+          </div>
+        </header>
+
+        <div id="proxy-uac-banner" class="privacy-callout" hidden>
+          <span class="privacy-icon" data-icon-slot="shield" aria-hidden="true"></span>
+          <div class="proxy-uac-copy">
+            <strong>启用 TUN 虚拟网卡需要管理员权限</strong>
+            <p>当前桌面客户端以普通权限运行，开启 TUN 前可一键以管理员身份重启客户端。</p>
+          </div>
+          <button type="button" id="proxy-elevate-btn" class="primary compact-btn">管理员重启</button>
+        </div>
+
+        <div class="proxy-dashboard">
+          <article class="proxy-runtime-card">
+            <div class="proxy-runtime-head"><span data-icon-slot="activity" aria-hidden="true"></span><strong>代理状态</strong><span id="proxy-status-pill" class="status-pill">未启动</span></div>
+            <div class="proxy-runtime-body">
+              <div><strong id="proxy-active-meta">等待启动组合</strong><p id="proxy-egress-meta" class="muted">启动代理后可测试当前节点</p></div>
+              <button type="button" id="proxy-toggle-run" class="primary proxy-power"><span data-icon-slot="play" aria-hidden="true"></span><span>启动代理</span></button>
+            </div>
+            <footer><span id="proxy-uptime" class="muted">运行 00:00:00</span><button type="button" class="icon-btn" id="proxy-egress-test" data-tip="实测当前节点出口" aria-label="实测当前节点出口" disabled><span data-icon-slot="bolt"></span></button></footer>
+          </article>
+          <div class="proxy-metric-card">
+            <div class="proxy-metric-head">
+              <span class="muted">上传速率</span>
+              <span id="proxy-up-peak" class="muted">峰值 0 B/s</span>
+            </div>
+            <strong id="proxy-up-rate">0 B/s</strong>
+            <span id="proxy-up-total" class="muted">累计 0 B</span>
+            <div id="proxy-up-chart"></div>
+          </div>
+          <div class="proxy-metric-card">
+            <div class="proxy-metric-head">
+              <span class="muted">下载速率</span>
+              <span id="proxy-down-peak" class="muted">峰值 0 B/s</span>
+            </div>
+            <strong id="proxy-down-rate">0 B/s</strong>
+            <span id="proxy-down-total" class="muted">累计 0 B</span>
+            <div id="proxy-down-chart"></div>
+          </div>
+          <div class="proxy-control-group proxy-dashboard-tile">
+            <span class="field-label">出站模式</span>
+            <div class="segmented" id="proxy-mode-seg" role="radiogroup" aria-label="出站模式">
+              <button type="button" class="seg-btn is-active" data-proxy-mode="rule" role="radio" aria-checked="true">规则分流</button>
+              <button type="button" class="seg-btn" data-proxy-mode="global" role="radio" aria-checked="false">全局代理</button>
+              <button type="button" class="seg-btn" data-proxy-mode="direct" role="radio" aria-checked="false">直接连接</button>
+            </div>
+          </div>
+            <button type="button" id="proxy-sys-toggle" class="switch-card" role="switch" aria-checked="false">
+              <div>
+                <strong>Windows 系统代理</strong>
+                <span id="proxy-sys-desc" class="muted">关闭 · 端口 17890</span>
+              </div>
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </button>
+            <button type="button" id="proxy-tun-toggle" class="switch-card" role="switch" aria-checked="false">
+              <div>
+                <strong>TUN 虚拟网卡</strong>
+                <span id="proxy-tun-desc" class="muted">接管全局流量与 DNS</span>
+              </div>
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </button>
+          <article class="proxy-dashboard-tile proxy-overview-connections"><span class="muted">活跃连接</span><strong id="proxy-conn-count">0 个连接</strong></article>
+          <button type="button" class="proxy-dashboard-tile proxy-overview-link" id="proxy-open-subscriptions"><span data-icon-slot="subscriptions" aria-hidden="true"></span><span>我的订阅<strong id="proxy-config-title">选择组合配置</strong></span><span data-icon-slot="chevronRight" aria-hidden="true"></span></button>
+          <button type="button" class="proxy-dashboard-tile proxy-overview-link" id="proxy-open-groups"><span data-icon-slot="compose" aria-hidden="true"></span><span>策略组<strong id="proxy-group-summary">查看策略组</strong></span><span data-icon-slot="chevronRight" aria-hidden="true"></span></button>
+        </div>
+      </section>
+
+      <section id="proxy-groups" class="view" aria-labelledby="proxy-groups-title" hidden>
+        <header class="page-head">
+          <div class="proxy-groups-title-block">
+            <div class="page-title-row">
+              <h1 id="proxy-groups-title">策略组</h1>
+              <span id="proxy-groups-mode-pill" class="status-pill" hidden></span>
+            </div>
+            <p>查看分组选路与延迟状态，点击节点可切换或单独测速。</p>
+          </div>
+          <div class="page-head-actions proxy-groups-toolbar">
+            <label class="proxy-group-search"><span data-icon-slot="search" aria-hidden="true"></span><input type="text" role="searchbox" id="proxy-group-search" aria-label="搜索策略组或节点" placeholder="搜索策略组或节点"></label>
+            <button type="button" id="proxy-refresh-groups" class="icon-btn" aria-label="刷新策略组" data-tip="刷新策略组">
+              <span data-icon-slot="refresh" aria-hidden="true"></span>
+            </button>
+            <div class="proxy-prefs-wrap" id="proxy-prefs-wrap">
+              <button type="button" id="proxy-prefs-btn" class="icon-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="proxy-prefs-menu" aria-label="显示与布局设置" data-tip="显示与布局设置">
+                <span data-icon-slot="moreVertical" aria-hidden="true"></span>
+              </button>
+              <div id="proxy-prefs-menu" class="proxy-prefs-menu" role="menu" aria-label="策略组显示设置" hidden></div>
+            </div>
+          </div>
+        </header>
+        <div id="proxy-group-tabs" class="proxy-group-tabs" role="tablist" aria-label="策略组标签" hidden></div>
+        <div id="proxy-groups-list" class="proxy-groups-list"></div>
+      </section>
+
+      <!-- Publish / My Sources -->
       <section id="publish" class="view" aria-labelledby="publish-title" hidden>
-        <header class="page-head"><div><h1 id="publish-title">发布来源</h1><p>在本机完成自测后，将来源免费开放给社区。</p></div></header>
-        <form id="publish-form" class="panel upload">
-          <div class="form-row"><label>来源名称<input name="title" required maxlength="80"></label><label>更新来源<select name="existing"><option value="">发布新来源</option></select></label></div>
-          <label>输入方式<select name="kind"><option value="url">HTTPS 订阅链接</option><option value="list">节点列表</option></select></label>
-          <label id="url-field">订阅链接<input type="url" name="url" placeholder="https://"></label>
-          <label id="body-field" hidden>节点列表<textarea name="body" rows="7" placeholder="粘贴 Clash YAML、JSON 或每行一条节点链接"></textarea></label>
-          <div class="toolbar"><button type="button" id="prepare" class="quiet">读取节点</button><button type="button" id="self-test" class="quiet" disabled>本机自测</button><button type="submit" id="publish-button" class="primary" disabled>发布</button></div>
-          <div id="publish-progress" class="progress" hidden><progress></progress><span></span></div>
-          <p id="draft-summary" class="muted" aria-live="polite"></p>
-        </form>
-        <h2 class="section-title">我发布的来源</h2>
-        <div id="mine" class="source-list"></div>
+        <header class="page-head">
+          <div>
+            <h1 id="publish-title">发布来源</h1>
+            <p>管理你分享的节点来源，原始链接仅用于服务端拉取。</p>
+          </div>
+          <button type="button" class="primary" id="open-publish-modal">
+            <span data-icon-slot="plus" aria-hidden="true"></span>
+            <span>发布新来源</span>
+          </button>
+        </header>
+        <div id="mine" class="mine-grid"></div>
       </section>
+
+      <!-- My Subscriptions -->
       <section id="subscriptions" class="view" aria-labelledby="subscriptions-title" hidden>
-        <header class="page-head"><div><h1 id="subscriptions-title">我的订阅</h1><p>从工作台更新已有订阅，可保留原链接。</p></div></header>
-        <div id="subscriptions-list" class="source-list"></div>
+        <div id="subscriptions-list-wrap">
+          <header class="page-head">
+            <div>
+              <h1 id="subscriptions-title">我的订阅</h1>
+              <p>点击卡片切换当前订阅，查看来源节点或导出配置。</p>
+            </div>
+            <button type="button" class="quiet" id="subscriptions-to-discover">
+              <span data-icon-slot="discover" aria-hidden="true"></span>
+              <span>发现更多来源</span>
+            </button>
+          </header>
+          <div id="subscriptions-list" class="subscription-grid"></div>
+        </div>
+
+        <div id="subscriptions-detail" class="sub-detail-view" hidden>
+          <div class="details-sticky-top">
+            <div class="details-header-bar">
+              <div class="details-header-left">
+                <button type="button" id="sub-detail-back" class="icon-btn back-icon-only" aria-label="返回我的订阅" data-tip="返回我的订阅">
+                  <span data-icon-slot="back" aria-hidden="true"></span>
+                </button>
+                <div class="details-title-block">
+                  <div class="details-title-inline">
+                    <h1 id="sub-detail-title"></h1>
+                    <span id="sub-detail-badge" class="status-pill is-ok" hidden>当前使用</span>
+                  </div>
+                  <p id="sub-detail-meta" class="details-meta-line"></p>
+                </div>
+              </div>
+              <div class="sub-detail-actions">
+                <button type="button" id="sub-detail-refresh" class="quiet compact-btn">
+                  <span data-icon-slot="refresh" aria-hidden="true"></span>
+                  <span>更新订阅</span>
+                </button>
+                <button type="button" id="sub-detail-edit" class="quiet compact-btn">
+                  <span data-icon-slot="edit" aria-hidden="true"></span>
+                  <span>在工作台调整</span>
+                </button>
+              </div>
+            </div>
+            <div class="details-filter-bar">
+              <div id="sub-detail-sources" class="sub-source-chips" role="tablist" aria-label="按来源筛选"></div>
+              <div class="search-box compact">
+                <span class="search-icon" data-icon-slot="search" aria-hidden="true"></span>
+                <input type="text" id="sub-detail-filter" placeholder="搜索节点或协议…" aria-label="搜索订阅内节点">
+              </div>
+            </div>
+          </div>
+          <div id="sub-detail-nodes" class="node-grid compact-node-grid" role="list" aria-label="订阅节点列表"></div>
+          <div class="pagination-wrap" id="sub-detail-pagination"></div>
+        </div>
+      </section>
+
+      <!-- Rule Profiles -->
+      <section id="rules" class="view" aria-labelledby="rules-title" hidden>
+        <header class="page-head">
+          <div>
+            <h1 id="rules-title">规则配置</h1>
+            <p>定制分流配方、自定义 DNS、策略组与自动国家分组。</p>
+          </div>
+          <div id="rules-top-actions" class="page-head-actions"></div>
+        </header>
+        <div class="rules-recipe-shell">
+          <div id="rules-list" class="rules-list" role="tablist" aria-label="规则配方列表"></div>
+          <div class="rules-editor-pane" id="rules-editor-pane"></div>
+        </div>
       </section>
     </main>
+  </div>
+
+  <!-- Custom Tooltip -->
+  <div id="app-tooltip" class="app-tooltip" role="tooltip" hidden></div>
+
+  <!-- Source Card Hover / Focus Preview Popover -->
+  <div id="source-hover-card" class="source-hover-card" hidden></div>
+
+  <!-- Mihomo Install / Mirror Probe Modal -->
+  <div id="engine-modal" class="app-modal-backdrop" hidden>
+    <div class="app-modal app-modal-wide" role="dialog" aria-modal="true" aria-labelledby="engine-modal-title">
+      <header class="app-modal-head">
+        <div class="modal-head-title">
+          <h2 id="engine-modal-title">安装 Mihomo 核心</h2>
+          <p class="muted" id="engine-modal-subtitle">自动检测各下载源响应耗时，选中最快可用源后下载并校验安装</p>
+        </div>
+        <button type="button" id="engine-modal-close" class="icon-btn" aria-label="关闭弹窗" data-tip="关闭">
+          <span data-icon-slot="close" aria-hidden="true"></span>
+        </button>
+      </header>
+      <div class="app-modal-body">
+        <div id="engine-installed-banner" class="privacy-callout" hidden>
+          <span class="privacy-icon" data-icon-slot="check" aria-hidden="true"></span>
+          <div>
+            <strong id="engine-installed-title">Mihomo 已就绪</strong>
+            <p id="engine-installed-desc"></p>
+          </div>
+        </div>
+
+        <div class="mirror-list-head">
+          <span>选择下载镜像</span>
+          <button type="button" id="engine-reprobe-btn" class="quiet compact-btn">
+            <span data-icon-slot="refresh" aria-hidden="true"></span>
+            <span>重新测速</span>
+          </button>
+        </div>
+        <div id="engine-mirrors-list" class="mirror-list" role="radiogroup" aria-label="选择 Mihomo 镜像"></div>
+
+        <div id="engine-install-progress-box" class="engine-progress-box" hidden>
+          <div class="engine-progress-meta">
+            <span id="engine-install-phase">准备连接…</span>
+            <span id="engine-install-bytes" class="muted">0 B</span>
+          </div>
+          <div class="custom-progress-track">
+            <div class="custom-progress-fill" id="engine-install-fill"></div>
+          </div>
+        </div>
+
+        <div id="engine-install-status" class="draft-status-card" hidden></div>
+      </div>
+      <footer class="app-modal-foot">
+        <button type="button" id="engine-modal-cancel" class="quiet">关闭</button>
+        <button type="button" id="engine-install-btn" class="primary" disabled>下载并安装</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Publish / Update Source Modal -->
+  <div id="publish-modal" class="app-modal-backdrop" hidden>
+    <div class="app-modal app-modal-xl" role="dialog" aria-modal="true" aria-labelledby="publish-modal-title">
+      <header class="app-modal-head">
+        <div class="modal-head-title">
+          <h2 id="publish-modal-title">发布新来源</h2>
+          <p class="muted" id="publish-modal-subtitle">读取并预览过滤结果后完成全量实测即可分享给社区</p>
+        </div>
+        <button type="button" id="publish-modal-close" class="icon-btn" aria-label="关闭弹窗" data-tip="关闭">
+          <span data-icon-slot="close" aria-hidden="true"></span>
+        </button>
+      </header>
+      <form id="publish-form" class="publish-modal-form" autocomplete="off">
+        <div class="app-modal-body publish-modal-body">
+          <div class="step-tracker" aria-label="发布进度">
+            <span class="step-item is-active" id="pub-step-1"><i>1</i>配置来源</span>
+            <span class="step-sep"></span>
+            <span class="step-item" id="pub-step-2"><i>2</i>预览与实测</span>
+          </div>
+
+          <input type="hidden" name="existing" value="">
+          <input type="hidden" name="kind" value="url">
+
+          <div id="publish-step-config" class="publish-step-pane">
+            <div class="privacy-callout compact">
+              <span class="privacy-icon" data-icon-slot="shield" aria-hidden="true"></span>
+              <p><strong>隐私说明：</strong>原始订阅链接仅用于服务端拉取，绝不展示给他人；新建或调整内容后须完成本机实测。</p>
+            </div>
+
+            <div class="publish-form-grid">
+              <label>来源名称
+                <input name="title" placeholder="例如：日本与香港混合线路" required maxlength="80">
+              </label>
+              <div class="field-group">
+                <span class="field-label">导入方式</span>
+                <div class="segmented" role="tablist" aria-label="导入方式">
+                  <button type="button" class="seg-btn is-active" data-kind-tab="url" role="tab" aria-selected="true">HTTPS 订阅链接</button>
+                  <button type="button" class="seg-btn" data-kind-tab="list" role="tab" aria-selected="false">粘贴节点列表</button>
+                </div>
+              </div>
+            </div>
+
+            <label id="url-field">订阅链接
+              <input type="url" name="url" placeholder="https://example.com/sub">
+            </label>
+            <label id="body-field" hidden>节点列表
+              <textarea name="body" rows="5" placeholder="每行一条 V2Ray 分享链接（如 ssr://、ss://、vmess://、vless://、trojan://、hy2://、tuic:// 或 Base64），也支持直接粘贴完整 Clash YAML 订阅配置"></textarea>
+            </label>
+
+            <div class="publish-status-switch-row" id="publish-private-row">
+              <div>
+                <strong>设为私密来源</strong>
+                <p class="muted">仅自己和指定分享的用户可见、可选用，不会出现在公开大厅。</p>
+              </div>
+              <button type="button" id="publish-private-toggle" class="switch-card compact-switch" role="switch" aria-checked="false" aria-label="设为私密来源">
+                <span class="switch-state-label" id="publish-private-label">公开</span>
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              </button>
+            </div>
+
+            <div class="publish-status-switch-row" id="publish-enabled-row" hidden>
+              <div>
+                <strong>公开上架状态</strong>
+                <p class="muted">关闭后将从发现目录中下架但完整保留来源记录，随时可再次开启上架。</p>
+              </div>
+              <button type="button" id="publish-enabled-toggle" class="switch-card compact-switch" role="switch" aria-checked="true" aria-label="公开上架状态">
+                <span class="switch-state-label" id="publish-enabled-label">已上架</span>
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              </button>
+            </div>
+
+            <div class="advanced-box">
+              <button type="button" id="publish-advanced-toggle" class="advanced-toggle" aria-expanded="false">
+                <span data-icon-slot="sliders" aria-hidden="true"></span>
+                <span>高级设置（过滤词、人数上限）</span>
+                <span class="muted advanced-hint" id="publish-limit-preview">默认关键词 · 不限人数</span>
+                <span class="stats-chevron" data-icon-slot="chevronDown" aria-hidden="true"></span>
+              </button>
+              <div id="publish-advanced-panel" class="advanced-panel" hidden>
+                <div class="advanced-section">
+                  <div class="advanced-section-head">
+                    <span>过滤关键词（节点名包含以下词条时自动剔除）</span>
+                    <div class="advanced-section-actions">
+                      <button type="button" id="publish-kw-reset" class="icon-btn" aria-label="恢复默认" data-tip="恢复默认"><span data-icon-slot="rotateCcw"></span></button>
+                      <button type="button" id="publish-kw-clear" class="icon-btn" aria-label="清空" data-tip="清空"><span data-icon-slot="trash"></span></button>
+                    </div>
+                  </div>
+                  <div class="keyword-editor"><div id="publish-keyword-tags" class="keyword-tags"></div><input type="text" id="publish-keywords-input" autocomplete="off" maxlength="80" placeholder="输入词条后按回车" aria-label="添加过滤关键词"></div>
+                </div>
+
+                <div class="advanced-toggles-row">
+                  <label class="custom-check-row">
+                    <input type="checkbox" id="publish-limit-enabled" class="custom-check-input">
+                    <span class="custom-check-box" aria-hidden="true"><span data-icon-slot="check"></span></span>
+                    <span>限制同时使用人数</span>
+                  </label>
+                </div>
+
+                <div id="publish-limit-field" class="limit-input-row" hidden>
+                  <label>最多允许人数
+                    <input type="text" inputmode="numeric" name="maxUsers" id="publish-max-users" placeholder="例如：50">
+                  </label>
+                  <p class="muted">达到上限后，新的使用者将无法将该来源保存到订阅中。</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="publish-step-preview" class="publish-step-pane publish-step-preview" hidden>
+            <div id="draft-summary" class="draft-status-card" aria-live="polite" hidden></div>
+            <div id="publish-progress" class="custom-progress-wrap" hidden>
+              <div class="custom-progress-track"><div class="custom-progress-fill" id="publish-progress-fill"></div></div>
+              <span class="custom-progress-label" id="publish-progress-text"></span>
+            </div>
+            <div id="publish-preview-list" class="publish-preview-grid" hidden></div>
+          </div>
+        </div>
+
+        <footer class="app-modal-foot publish-modal-foot">
+          <div class="publish-foot-left">
+            <button type="button" id="publish-prev-btn" class="quiet" hidden>上一步</button>
+            <button type="button" id="publish-retest-btn" class="quiet" hidden>复测节点</button>
+          </div>
+          <button type="button" id="publish-next-btn" class="primary">下一步</button>
+        </footer>
+      </form>
+    </div>
+  </div>
+
+  <!-- User Settings Modal (Modern 2-Pane) -->
+  <div id="settings-modal" class="app-modal-backdrop" hidden>
+    <div class="app-modal app-modal-settings" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+      <header class="app-modal-head">
+        <div class="modal-head-title">
+          <h2 id="settings-modal-title">设置</h2>
+        </div>
+        <button type="button" id="settings-modal-close" class="icon-btn" aria-label="关闭弹窗" data-tip="关闭">
+          <span data-icon-slot="close" aria-hidden="true"></span>
+        </button>
+      </header>
+      <div class="settings-shell">
+        <nav class="settings-nav" id="settings-nav" aria-label="设置分类">
+          <button type="button" class="settings-nav-btn is-active" data-settings-tab="profile">
+            <span data-icon-slot="edit" aria-hidden="true"></span>
+            <span>个人资料</span>
+          </button>
+          <button type="button" class="settings-nav-btn" data-settings-tab="account">
+            <span data-icon-slot="shield" aria-hidden="true"></span>
+            <span>账号与绑定</span>
+          </button>
+          <button type="button" class="settings-nav-btn" data-settings-tab="proxy">
+            <span data-icon-slot="bolt" aria-hidden="true"></span>
+            <span>测速与代理</span>
+          </button>
+          <button type="button" class="settings-nav-btn" data-settings-tab="general">
+            <span data-icon-slot="sliders" aria-hidden="true"></span>
+            <span>通用与外观</span>
+          </button>
+          <button type="button" class="settings-nav-btn" data-settings-tab="update">
+            <span data-icon-slot="download" aria-hidden="true"></span>
+            <span>版本更新</span>
+            <span id="settings-update-dot" class="update-nav-dot" hidden aria-hidden="true"></span>
+          </button>
+        </nav>
+        <div class="settings-panes">
+          <div class="settings-pane" data-settings-pane="profile">
+            <div class="settings-section-card">
+              <h3>头像</h3>
+              <div class="settings-avatar-row">
+                <div class="avatar-dropzone settings-avatar-zone" id="settings-avatar-zone" tabindex="0">
+                  <span class="avatar avatar-lg" id="settings-avatar-preview" aria-hidden="true"></span>
+                  <div class="settings-avatar-actions">
+                    <p class="muted">支持点击选择、拖拽或直接粘贴图片（自动裁剪为 64×64 WebP）</p>
+                    <div class="settings-btn-row">
+                      <input type="file" id="settings-avatar-input" accept="image/*" hidden>
+                      <button type="button" id="settings-avatar-pick" class="quiet compact-btn">选择图片</button>
+                      <button type="button" id="settings-avatar-clear" class="quiet compact-btn">恢复默认</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <form id="settings-profile-form" class="settings-section-card" autocomplete="off">
+              <h3>基本信息</h3>
+              <div class="settings-user-id-row">
+                <div class="settings-user-id-meta">
+                  <span class="settings-user-id-label">用户 ID</span>
+                  <code id="settings-user-id-value" class="settings-user-id-code">#—</code>
+                </div>
+                <button type="button" id="settings-copy-id-btn" class="quiet compact-btn">
+                  <span data-icon-slot="copy" aria-hidden="true"></span>
+                  <span>复制 ID</span>
+                </button>
+              </div>
+              <p class="muted settings-user-id-hint">提供者私密共享来源时需填写你的用户 ID 或用户名（不会公开展示全站用户）。</p>
+              <label>用户显示名
+                <input type="text" id="settings-display-name" maxlength="48" placeholder="设置社区展示名称" autocomplete="off" spellcheck="false" required>
+              </label>
+              <label>绑定邮箱 <span id="settings-email-badge" class="status-pill" hidden></span>
+                <input type="email" id="settings-email" maxlength="254" autocomplete="off" spellcheck="false" placeholder="name@example.com（可用于邮箱登录与找回密码）">
+              </label>
+              <div id="settings-email-verify-row" class="settings-email-verify-row" hidden>
+                <input type="text" id="settings-email-code" inputmode="numeric" maxlength="6" autocomplete="off" spellcheck="false" placeholder="输入 6 位邮箱验证码">
+                <button type="button" id="settings-email-send-code" class="quiet compact-btn">发送验证码</button>
+                <button type="button" id="settings-email-verify-btn" class="primary compact-btn">验证并绑定</button>
+              </div>
+              <div class="settings-inline-foot">
+                <span class="muted">修改显示名后将同步更新你发布来源的展示名称</span>
+                <button type="submit" id="settings-profile-save" class="primary compact-btn">保存资料</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="settings-pane" data-settings-pane="account" hidden>
+            <div class="settings-section-card">
+              <h3>账号概览</h3>
+              <dl class="kv-grid settings-account-kv">
+                <dt>登录账号</dt><dd id="settings-acc-username">—</dd>
+                <dt>当前显示名</dt><dd id="settings-acc-display">—</dd>
+                <dt>绑定邮箱</dt><dd id="settings-acc-email">未绑定</dd>
+              </dl>
+            </div>
+            <form id="settings-password-form" class="settings-section-card" autocomplete="off">
+              <div class="settings-card-head-inline">
+                <div>
+                  <h3 id="settings-pwd-title">修改登录密码</h3>
+                  <p class="muted" id="settings-pwd-hint">修改密码后将自动退出其他设备登录会话。</p>
+                </div>
+              </div>
+              <label id="settings-current-pwd-wrap">当前密码
+                <input type="password" id="settings-current-pwd" autocomplete="new-password" placeholder="请输入当前登录密码">
+              </label>
+              <div class="settings-pwd-grid">
+                <label>新密码
+                  <input type="password" id="settings-new-pwd" minlength="8" autocomplete="new-password" placeholder="至少 8 字节" required>
+                </label>
+                <label>确认新密码
+                  <input type="password" id="settings-confirm-pwd" minlength="8" autocomplete="new-password" placeholder="再次输入新密码" required>
+                </label>
+              </div>
+              <div class="settings-inline-foot">
+                <span class="muted">支持 8–1024 字节字符</span>
+                <button type="submit" id="settings-pwd-save" class="primary compact-btn">保存密码</button>
+              </div>
+            </form>
+            <div class="settings-section-card oauth-choice" id="oauth-link">
+              <div class="settings-card-head-inline">
+                <div>
+                  <h3>第三方平台绑定</h3>
+                  <p class="muted">关联后可使用对应平台快速授权登录，管理员可在网页后台开启或调整。</p>
+                </div>
+              </div>
+              <div class="oauth-link-cards">
+                <div class="oauth-link-row" data-oauth-row="github">
+                  <div class="oauth-link-info">
+                    <strong>GitHub</strong>
+                    <span class="muted" id="oauth-status-github">未绑定</span>
+                  </div>
+                  <div class="oauth-link-actions">
+                    <button type="button" class="quiet compact-btn" data-oauth-provider="github">绑定 GitHub</button>
+                    <button type="button" class="danger-soft compact-btn" data-oauth-unbind="github" hidden>解绑</button>
+                  </div>
+                </div>
+                <div class="oauth-link-row" data-oauth-row="linuxdo">
+                  <div class="oauth-link-info">
+                    <strong>LINUX DO</strong>
+                    <span class="muted" id="oauth-status-linuxdo">未绑定</span>
+                  </div>
+                  <div class="oauth-link-actions">
+                    <button type="button" class="quiet compact-btn" data-oauth-provider="linuxdo">绑定 LINUX DO</button>
+                    <button type="button" class="danger-soft compact-btn" data-oauth-unbind="linuxdo" hidden>解绑</button>
+                  </div>
+                </div>
+              </div>
+              <div class="oauth-wait" id="oauth-link-wait" hidden>
+                <p id="oauth-link-status" role="status"></p>
+                <button type="button" class="link" id="oauth-link-cancel">取消授权</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-pane" data-settings-pane="proxy" hidden>
+            <div class="settings-section-card settings-test">
+              <label for="settings-concurrency">测速并发</label>
+              <p class="muted">同一时间并发测试的节点数量，适用范围 4–64。</p>
+              <div class="concurrency-stepper">
+                <button type="button" id="concurrency-minus" class="icon-btn" aria-label="减少并发" data-tip="减少并发"><span data-icon-slot="minimize"></span></button>
+                <input type="text" inputmode="numeric" id="settings-concurrency" maxlength="2" value="32">
+                <button type="button" id="concurrency-plus" class="icon-btn" aria-label="增加并发" data-tip="增加并发"><span data-icon-slot="plus"></span></button>
+              </div>
+              <div class="preset-chips" id="settings-concurrency-presets">
+                <button type="button" class="quiet compact-btn" data-concurrency="8">8</button>
+                <button type="button" class="quiet compact-btn" data-concurrency="24">24</button>
+                <button type="button" class="quiet compact-btn" data-concurrency="32">32</button>
+                <button type="button" class="quiet compact-btn" data-concurrency="48">48</button>
+                <button type="button" class="quiet compact-btn" data-concurrency="64">64</button>
+              </div>
+            </div>
+            <div class="settings-section-card">
+              <label>本地混合代理端口（0 为自动分配）
+                <input type="text" inputmode="numeric" id="settings-mixed-port" value="17890">
+              </label>
+              <div class="field-group">
+                <span class="field-label">默认出站模式</span>
+                <div class="segmented" id="settings-outbound-mode" role="radiogroup" aria-label="默认出站模式">
+                  <button type="button" class="seg-btn is-active" data-settings-mode="rule" role="radio" aria-checked="true">规则分流</button>
+                  <button type="button" class="seg-btn" data-settings-mode="global" role="radio" aria-checked="false">全局代理</button>
+                  <button type="button" class="seg-btn" data-settings-mode="direct" role="radio" aria-checked="false">直接连接</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-pane" data-settings-pane="general" hidden>
+            <div class="settings-section-card" id="settings-close-block">
+              <label id="settings-close-label">关闭主窗口时</label>
+              <div class="segmented" id="settings-close-behavior" role="radiogroup" aria-labelledby="settings-close-label">
+                <button type="button" class="seg-btn" role="radio" data-close-behavior="ask">询问</button>
+                <button type="button" class="seg-btn" role="radio" data-close-behavior="tray">最小化到托盘</button>
+                <button type="button" class="seg-btn" role="radio" data-close-behavior="exit">退出程序</button>
+              </div>
+            </div>
+            <div class="settings-section-card">
+              <span class="field-label">界面外观</span>
+              <div class="segmented" id="settings-theme-seg" role="radiogroup" aria-label="界面外观">
+                <button type="button" class="seg-btn" role="radio" data-settings-theme="system">跟随系统</button>
+                <button type="button" class="seg-btn" role="radio" data-settings-theme="light">浅色</button>
+                <button type="button" class="seg-btn" role="radio" data-settings-theme="dark">深色</button>
+              </div>
+            </div>
+            <div class="settings-section-card">
+              <div class="settings-card-head-inline">
+                <div>
+                  <h3>本机测速缓存</h3>
+                  <p class="muted">清空已记住的上次节点实测延迟记录。</p>
+                </div>
+                <button type="button" id="settings-clear-cache-btn" class="quiet compact-btn">清空缓存</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-pane" data-settings-pane="update" hidden>
+            <div class="settings-section-card">
+              <div class="update-version-head">
+                <div>
+                  <div class="update-title-row">
+                    <h3>版本更新</h3>
+                    <span id="update-status-pill" class="status-pill">当前最新版</span>
+                  </div>
+                  <p class="muted">当前版本 <strong id="update-current-version">v0.1.0</strong> · 由服务端统一下发版本与多通道下载列表（10 秒超时自动择优）</p>
+                </div>
+                <button type="button" id="update-check-btn" class="quiet compact-btn">
+                  <span data-icon-slot="refresh" aria-hidden="true"></span>
+                  <span>检查更新</span>
+                </button>
+              </div>
+
+              <div id="update-release-box" class="update-release-box" hidden>
+                <div class="update-release-head">
+                  <strong id="update-release-title"></strong>
+                  <span id="update-release-meta" class="muted"></span>
+                </div>
+                <div id="update-release-notes" class="update-release-notes"></div>
+                <div class="settings-inline-foot">
+                  <span id="update-verify-hint" class="muted">下载后自动校验证书摘要并重启应用</span>
+                  <button type="button" id="update-install-btn" class="primary compact-btn">
+                    <span data-icon-slot="download" aria-hidden="true"></span>
+                    <span>立即更新并重启</span>
+                  </button>
+                </div>
+              </div>
+
+              <div id="update-progress-box" class="engine-progress-box" hidden>
+                <div class="engine-progress-meta">
+                  <strong id="update-phase">正在连接更新源…</strong>
+                  <span id="update-bytes" class="muted">0 B</span>
+                </div>
+                <div class="custom-progress-track">
+                  <div class="custom-progress-fill" id="update-progress-fill"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-section-card">
+              <div class="settings-card-head-inline">
+                <div>
+                  <h3>更新来源与镜像测速</h3>
+                  <p class="muted">打开即测速，默认推荐最快可达的 GitHub 官方或镜像加速源。</p>
+                </div>
+                <button type="button" id="update-reprobe-btn" class="quiet compact-btn">重新测速</button>
+              </div>
+              <div id="update-mirror-list" class="mirror-list" role="radiogroup" aria-label="客户端更新源"></div>
+            </div>
+
+            <div class="settings-section-card">
+              <div class="settings-card-head-inline">
+                <div>
+                  <h3>启动自动检查更新</h3>
+                  <p class="muted">检测到新版本时推送通知提醒，点击即可一键更新并重启。</p>
+                </div>
+                <button type="button" id="update-auto-check-toggle" class="switch-card compact-switch" role="switch" aria-checked="true" aria-label="启动自动检查更新">
+                  <span class="switch-state-label" id="update-auto-check-label">已开启</span>
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                </button>
+              </div>
+              <div class="settings-inline-foot">
+                <span class="muted">下载前自动探测服务端提供的全部可用通道，按最快响应择优下载并在卡顿超时（10 秒）时自动切换。</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <footer class="app-modal-foot">
+        <button type="button" id="settings-save-btn" class="primary">保存设置</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Subscription Export Modal -->
+  <div id="export-modal" class="app-modal-backdrop" hidden>
+    <div class="app-modal app-modal-export" role="dialog" aria-modal="true" aria-labelledby="export-modal-title">
+      <header class="app-modal-head">
+        <div class="modal-head-title">
+          <h2 id="export-modal-title">导出订阅</h2>
+          <p class="muted" id="export-modal-sub"></p>
+        </div>
+        <button type="button" id="export-modal-close" class="icon-btn" aria-label="关闭导出弹窗" data-tip="关闭">
+          <span data-icon-slot="close" aria-hidden="true"></span>
+        </button>
+      </header>
+      <div class="app-modal-body export-modal-body">
+        <div class="export-dock-card">
+          <div class="export-dock-head">
+            <span>导出与快捷操作</span>
+            <small class="muted">悬停查看说明</small>
+          </div>
+          <div class="export-icon-dock">
+            <button type="button" class="export-icon-btn" id="export-clash-yaml" aria-label="导出 Clash 配置" data-tip="导出 Clash 配置 (.yaml)" data-tip-sub="保存完整策略组、自定义 DNS 与分流规则">
+              <span data-icon-slot="download" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="export-icon-btn" id="export-v2ray-file" aria-label="导出 V2Ray 订阅" data-tip="导出 V2Ray 订阅 (.txt)" data-tip-sub="将可用节点导出为 Base64 订阅文件">
+              <span data-icon-slot="rules" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="export-icon-btn" id="export-v2ray-copy" aria-label="复制 V2Ray 分享链接" data-tip="复制 V2Ray 分享链接" data-tip-sub="复制 vless://、vmess://、ss:// 等明文节点链接">
+              <span data-icon-slot="list" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="export-icon-btn" id="export-sub-url" aria-label="复制托管订阅链接" data-tip="复制托管订阅链接" data-tip-sub="复制服务端订阅地址，支持第三方客户端自动更新">
+              <span data-icon-slot="link" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="export-icon-btn is-accent" id="export-clash-import" aria-label="一键导入到 Clash" data-tip="一键导入到 Clash" data-tip-sub="默认导入公网订阅，公网不可达时自动回退本地">
+              <span data-icon-slot="externalLink" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <div class="export-qr-section" id="export-qr-section">
+          <div class="export-qr-frame" id="export-qr-frame" aria-label="订阅二维码"></div>
+          <div class="export-qr-side">
+            <div class="segmented export-qr-formats" id="export-qr-formats" role="radiogroup" aria-label="托管订阅格式">
+              <button type="button" class="is-active" data-qr-format="auto">自动</button>
+              <button type="button" data-qr-format="clash">Clash</button>
+              <button type="button" data-qr-format="v2ray">V2Ray</button>
+            </div>
+            <p class="muted export-qr-desc" id="export-qr-desc">自动识别：服务端按客户端 UA 返回 Clash YAML 或 V2Ray Base64。</p>
+            <div class="export-qr-actions">
+              <span class="export-origin-pill" id="export-origin-pill">本地订阅</span>
+              <div class="export-qr-action-btns">
+                <button type="button" class="icon-btn export-mini-btn" id="export-qr-copy" aria-label="复制当前格式链接" data-tip="复制当前格式链接" data-tip-sub="复制上方所选格式对应的订阅地址">
+                  <span data-icon-slot="copy" aria-hidden="true"></span>
+                </button>
+                <button type="button" class="icon-btn export-mini-btn danger-soft" id="export-rotate-url" hidden aria-label="重置订阅链接" data-tip="重置订阅链接" data-tip-sub="生成新令牌，旧订阅链接立即失效">
+                  <span data-icon-slot="rotateCcw" aria-hidden="true"></span>
+                </button>
+              </div>
+            </div>
+            <small class="muted export-qr-note">本地生成二维码，不上传任何令牌</small>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Spotlight Onboarding Tutorial -->
+  <div id="tour-layer" class="tour-layer" hidden role="dialog" aria-modal="true" aria-labelledby="tour-title">
+    <div id="tour-backdrop" class="tour-backdrop"></div>
+    <div id="tour-spotlight" class="tour-spotlight" aria-hidden="true"></div>
+    <section id="tour-card" class="tour-card">
+      <header class="tour-card-head">
+        <div class="tour-card-title-row">
+          <span class="tour-step-icon" id="tour-step-icon" aria-hidden="true"></span>
+          <h3 id="tour-title"></h3>
+        </div>
+        <button type="button" id="tour-close" class="icon-btn" aria-label="关闭教程" data-tip="关闭教程">
+          <span data-icon-slot="close" aria-hidden="true"></span>
+        </button>
+      </header>
+      <div class="tour-card-body">
+        <p id="tour-lead" class="tour-lead"></p>
+        <ul id="tour-points" class="tour-points"></ul>
+        <div id="tour-example" class="tour-example" hidden></div>
+        <p id="tour-action-hint" class="tour-action-hint"></p>
+      </div>
+      <footer class="tour-card-foot">
+        <span id="tour-progress" class="tour-progress"></span>
+        <span class="tour-kbd-hints"><kbd class="tour-kbd">←</kbd><kbd class="tour-kbd">→</kbd> 翻页 <kbd class="tour-kbd">ESC</kbd> 退出</span>
+        <div class="tour-card-actions">
+          <button type="button" id="tour-prev" class="quiet compact-btn">返回</button>
+          <button type="button" id="tour-next" class="primary compact-btn">下一步</button>
+        </div>
+      </footer>
+    </section>
+  </div>
+
+  <!-- OAuth Post-Login Optional Security Setup Modal -->
+  <div id="oauth-setup-modal" class="app-modal-backdrop" hidden>
+    <div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="oauth-setup-title">
+      <header class="app-modal-head">
+        <div class="modal-head-title">
+          <h2 id="oauth-setup-title">完善账号安全（可选）</h2>
+          <p class="muted">绑定邮箱并设置登录密码后，即使第三方平台不可用也能随时登录或找回账号。</p>
+        </div>
+        <button type="button" id="oauth-setup-close" class="icon-btn" aria-label="关闭弹窗" data-tip="稍后跳过">
+          <span data-icon-slot="close" aria-hidden="true"></span>
+        </button>
+      </header>
+      <form id="oauth-setup-form" class="oauth-setup-form" autocomplete="off">
+        <div class="app-modal-body oauth-setup-body">
+          <label>
+            <span>邮箱地址（可选）</span>
+            <input type="email" id="oauth-setup-email" name="email" autocomplete="off" spellcheck="false" placeholder="例如：you@example.com">
+          </label>
+          <div class="oauth-setup-code-row" id="oauth-setup-code-row" hidden>
+            <input type="text" id="oauth-setup-code" name="code" inputmode="numeric" maxlength="6" autocomplete="off" spellcheck="false" placeholder="6 位邮箱验证码">
+            <button type="button" id="oauth-setup-send-code" class="quiet compact-btn">发送验证码</button>
+          </div>
+          <label>
+            <span>登录密码（可选，至少 8 位）</span>
+            <input type="password" id="oauth-setup-password" name="password" autocomplete="new-password" placeholder="设置后可直接使用账号密码登录">
+          </label>
+          <label>
+            <span>确认密码</span>
+            <input type="password" id="oauth-setup-password-confirm" name="passwordConfirm" autocomplete="new-password" placeholder="再次输入新密码">
+          </label>
+          <p id="oauth-setup-error" class="error" role="alert"></p>
+        </div>
+        <footer class="app-modal-foot">
+          <button type="button" id="oauth-setup-skip" class="quiet">稍后跳过</button>
+          <button type="submit" id="oauth-setup-save" class="primary">保存设置</button>
+        </footer>
+      </form>
+    </div>
+  </div>
+
+  <!-- Private Source Sharing Modal -->
+  <div id="source-shares-modal" class="app-modal-backdrop" hidden>
+    <div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="source-shares-title">
+      <header class="app-modal-head">
+        <div class="modal-head-title">
+          <h2 id="source-shares-title">私密共享管理</h2>
+          <p class="muted" id="source-shares-subtitle">添加用户 ID 或 @用户名 后，对方即可在发现目录中看到并选用此来源。</p>
+        </div>
+        <button type="button" id="source-shares-close" class="icon-btn" aria-label="关闭弹窗" data-tip="关闭">
+          <span data-icon-slot="close" aria-hidden="true"></span>
+        </button>
+      </header>
+      <div class="app-modal-body shares-modal-body">
+        <form id="source-shares-form" class="shares-add-row" autocomplete="off">
+          <input type="text" id="source-shares-input" maxlength="80" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="输入用户 ID（如 #123）或 @用户名" aria-label="共享目标用户">
+          <button type="submit" class="primary compact-btn" id="source-shares-add-btn">添加共享</button>
+        </form>
+        <p class="muted shares-privacy-hint">对方可在左下角账号菜单或「系统设置」中复制自己的用户 ID；仅支持精确输入，不会检索或暴露全站用户。</p>
+        <p id="source-shares-error" class="error" role="alert"></p>
+        <div id="source-shares-list" class="shares-list"></div>
+      </div>
+      <footer class="app-modal-foot">
+        <span class="muted" id="source-shares-count">已共享 0 / 200 位用户</span>
+        <button type="button" id="source-shares-done" class="quiet">完成</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Custom Generic Modal (confirmations, node details, multi-source import selection) -->
+  <div id="app-modal" class="app-modal-backdrop" hidden>
+    <div class="app-modal" id="app-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <header class="app-modal-head">
+        <h2 id="modal-title"></h2>
+        <button type="button" id="modal-close" class="icon-btn" aria-label="关闭弹窗" data-tip="关闭">
+          <span data-icon-slot="close" aria-hidden="true"></span>
+        </button>
+      </header>
+      <div id="modal-body" class="app-modal-body"></div>
+      <footer id="modal-foot" class="app-modal-foot"></footer>
+    </div>
   </div>
 </body>
 </html>

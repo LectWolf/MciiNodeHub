@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="system">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MCII 节点共享 · 公开节点预览与客户端下载</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="stylesheet" href="/portal.css">
+</head>
+<body>
+<div class="ambient-bg" aria-hidden="true">
+  <span class="orb orb-1"></span>
+  <span class="orb orb-2"></span>
+</div>
+
+<header class="portal-topbar">
+  <a class="portal-brand" href="#top">
+    <img src="/assets/mcii-logo-mark.svg" alt="" width="24" height="24">
+    <strong>MCII 节点共享</strong>
+  </a>
+  <nav class="portal-top-actions" aria-label="主导航">
+    <a class="portal-nav-link" href="#explore">公开节点</a>
+    <a class="portal-nav-link" href="#downloads">客户端下载</a>
+    <a class="portal-nav-link" href="https://github.com/LectWolf/MciiNodeHub" target="_blank" rel="noopener">GitHub</a>
+    <a class="portal-nav-link" href="/admin">管理后台</a>
+    <div id="theme-control" class="theme-control">
+      <button type="button" id="theme-toggle" class="icon-btn" aria-haspopup="menu" aria-expanded="false" aria-label="外观模式" title="外观模式">
+        <span id="theme-icon" class="icon-slot"></span>
+      </button>
+      <div id="theme-menu" class="theme-menu" role="menu" hidden>
+        <button type="button" role="menuitemradio" data-theme-choice="system" aria-checked="true">
+          <span class="menu-icon"></span><span>跟随系统</span><span class="menu-check"></span>
+        </button>
+        <button type="button" role="menuitemradio" data-theme-choice="light" aria-checked="false">
+          <span class="menu-icon"></span><span>浅色</span><span class="menu-check"></span>
+        </button>
+        <button type="button" role="menuitemradio" data-theme-choice="dark" aria-checked="false">
+          <span class="menu-icon"></span><span>深色</span><span class="menu-check"></span>
+        </button>
+      </div>
+    </div>
+  </nav>
+</header>
+
+<main id="top" class="portal-main">
+  <section class="hero-card reveal">
+    <div class="hero-copy">
+      <div class="hero-eyebrow">
+        <span class="pulse-dot" aria-hidden="true"></span>
+        <span>本机实测 · 原始订阅零泄露</span>
+      </div>
+      <h1>社区节点，<br>由你自由组合。</h1>
+      <p>实时浏览社区公开来源与实测延迟；客户端用于本机测速、回报节点状态与组合订阅，可导出后在常用代理工具中使用。</p>
+      <div class="hero-cta">
+        <a id="hero-win-download" class="cta-primary" href="/downloads/mcii-desktop-windows-x64.exe" download>
+          <span class="cta-icon" data-icon="windows"></span>
+          <span>下载 Windows 客户端</span>
+        </a>
+        <a class="cta-secondary" href="#explore">浏览公开节点</a>
+      </div>
+    </div>
+
+    <div class="hero-stats-panel">
+      <div class="stats-grid">
+        <div class="stat-box">
+          <span class="stat-label">在线节点</span>
+          <strong id="stat-nodes">--</strong>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">公开来源</span>
+          <strong id="stat-sources">--</strong>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">自测通过</span>
+          <strong id="stat-passed">--</strong>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">出口地区</span>
+          <strong id="stat-countries">--</strong>
+        </div>
+      </div>
+      <div class="country-strip-block">
+        <span class="muted-label">实测出口分布</span>
+        <div id="portal-top-countries" class="portal-country-chips"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="explore" class="explore-section reveal">
+    <div class="section-head">
+      <div>
+        <h2>公开节点与来源</h2>
+        <p>按出口地区与关键词浏览社区实测节点</p>
+      </div>
+      <span id="portal-sources-count" class="count-pill">加载中…</span>
+    </div>
+
+    <div class="explore-toolbar">
+      <div class="portal-search-box">
+        <span class="search-icon" data-icon="search" aria-hidden="true"></span>
+        <input type="text" id="portal-source-search" placeholder="搜索来源名称或提供者…" autocomplete="off" spellcheck="false" aria-label="搜索公开来源">
+      </div>
+      <div id="portal-filter-countries" class="filter-country-row" aria-label="按出口国家筛选"></div>
+    </div>
+
+    <div id="portal-sources-grid" class="portal-sources-grid"></div>
+    <div id="portal-sources-pager" class="portal-pager"></div>
+  </section>
+
+  <section id="downloads" class="downloads-section reveal">
+    <div class="section-head">
+      <div>
+        <h2>客户端下载</h2>
+        <p>客户端主要用于节点本机实测与订阅管理，无需常驻代理，也可直接导出配置使用。</p>
+      </div>
+    </div>
+    <div class="portal-trust-banner">
+      <div class="trust-icon-wrap" data-icon="shield" aria-hidden="true"></div>
+      <div class="trust-copy">
+        <strong>开源透明 · 可仅用于测速与导出，不强制作为代理使用</strong>
+        <p>MCII 桌面客户端的核心职责是在本机实测节点延迟与出口状态、向社区反馈真实可用度并管理组合订阅。软件默认不开启系统代理与虚拟网卡，不劫持或监听无关网络流量；你可以随时导出 Clash / V2Ray 配置文件或托管订阅链接，直接导入自己惯用的 Clash / FlClash / v2rayN 等第三方客户端使用。</p>
+      </div>
+      <a class="cta-secondary trust-link" href="https://github.com/LectWolf/MciiNodeHub" target="_blank" rel="noopener">查看 GitHub 源码 →</a>
+    </div>
+    <div class="downloads-grid">
+      <article class="download-card">
+        <div class="download-head">
+          <span class="platform-badge is-win" data-icon="windows"></span>
+          <div>
+            <h3>Windows x64 桌面客户端</h3>
+            <p id="win-meta">原生 Tauri 2 · 内置 Mihomo 内核与多源测速更新</p>
+          </div>
+          <span id="win-status-pill" class="status-pill is-ready">可下载</span>
+        </div>
+        <div class="download-foot">
+          <a id="download-win-btn" class="cta-primary" href="/downloads/mcii-desktop-windows-x64.exe" download>
+            <span class="cta-icon" data-icon="download"></span>
+            <span>立即下载 (.exe)</span>
+          </a>
+          <span class="muted-note">Windows 10 / 11 (x64)</span>
+        </div>
+      </article>
+
+      <article class="download-card is-upcoming">
+        <div class="download-head">
+          <span class="platform-badge" data-icon="smartphone"></span>
+          <div>
+            <h3>Android 客户端</h3>
+            <p>统一服务端 API · VpnService TUN 即将就绪</p>
+          </div>
+          <span class="status-pill">即将发布</span>
+        </div>
+        <div class="download-foot">
+          <button type="button" class="cta-disabled" disabled>APK 准备中</button>
+          <span id="android-note" class="muted-note">服务端 API 已兼容移动端接入</span>
+        </div>
+      </article>
+    </div>
+  </section>
+</main>
+
+<!-- Read-only source nodes preview modal -->
+<div id="portal-source-modal" class="portal-modal-backdrop" hidden>
+  <div class="portal-modal" role="dialog" aria-modal="true" aria-labelledby="portal-modal-title">
+    <header class="portal-modal-head">
+      <div class="portal-modal-title-wrap">
+        <div class="portal-modal-title-line">
+          <h3 id="portal-modal-title">来源节点预览</h3>
+          <span id="portal-modal-kind" class="mini-pill"></span>
+        </div>
+        <p id="portal-modal-subtitle" class="muted-note">—</p>
+      </div>
+      <button type="button" id="portal-modal-close" class="icon-btn" aria-label="关闭弹窗" title="关闭">
+        <span class="icon-slot" data-icon="close"></span>
+      </button>
+    </header>
+    <div class="portal-modal-body">
+      <div id="portal-modal-stats" class="modal-stats-row"></div>
+      <div id="portal-modal-quota" class="quota-bar-wrap" hidden></div>
+      <div class="modal-toolbar">
+        <div class="portal-search-box">
+          <span class="search-icon" data-icon="search" aria-hidden="true"></span>
+          <input type="text" id="portal-node-search" placeholder="筛选节点名或协议…" autocomplete="off" spellcheck="false" aria-label="筛选节点">
+        </div>
+        <div id="portal-node-countries" class="filter-country-row"></div>
+      </div>
+      <div id="portal-nodes-grid" class="portal-nodes-grid"></div>
+      <div id="portal-nodes-pager" class="portal-pager"></div>
+    </div>
+    <footer class="portal-modal-foot">
+      <a class="cta-primary compact-cta" id="portal-modal-download" href="#downloads">下载客户端使用</a>
+    </footer>
+  </div>
+</div>
+
+<footer class="portal-footer">
+  <span>MCII 节点共享</span>
+  <a href="https://github.com/LectWolf/MciiNodeHub" target="_blank" rel="noopener">GitHub 开源仓库</a>
+  <span>仅展示公开来源概览与脱敏节点延迟 · 原始链接永不公开</span>
+</footer>
+
+<script src="/icons.js"></script>
+<script src="/flags.js"></script>
+<script src="/portal.js"></script>
+</body>
+</html>
