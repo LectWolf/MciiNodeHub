@@ -404,6 +404,77 @@ function selectWindowsAsset(assets = []) {
   return best?.asset || null;
 }
 
+export async function downloadReleaseAssetToLocal(assetUrl, { fileName, expectedSha256 = '', maxBytes = MAX_RELEASE_UPLOAD_BYTES, fetcher = fetch } = {}) {
+  const safeUrl = cleanUrl(assetUrl, { allowLocalHttp: true });
+  if (!safeUrl) throw new HttpError(422, '下载链接无效');
+  const rawName = String(fileName || '').trim().replace(/^.*[\\/]/, '');
+  const safeName = SAFE_FILE_RE.test(rawName) ? rawName : 'MCII-Desktop-Windows-x64.exe';
+  const dir = resolveReleasesDir();
+  await mkdir(dir, { recursive: true });
+  const tmpPath = join(dir, `.mirror-${Date.now()}-${Math.random().toString(16).slice(2)}.tmp`);
+  const finalPath = join(dir, safeName);
+  const digest = createHash('sha256');
+  let size = 0;
+  let header = Buffer.alloc(0);
+  const out = createWriteStream(tmpPath);
+
+  try {
+    const resp = await fetcher(safeUrl, {
+      headers: { 'User-Agent': 'MciiNodeHub-Server/1.0' },
+      signal: AbortSignal.timeout(120000)
+    });
+    if (!resp.ok || !resp.body) {
+      throw new HttpError(502, `拉取安装包失败 (HTTP ${resp.status})`);
+    }
+    const contentLen = Number(resp.headers?.get?.('content-length') || 0);
+    if (contentLen > maxBytes) {
+      throw new HttpError(413, '安装包体积超出 160 MB 限制');
+    }
+    const reader = resp.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = Buffer.from(value);
+      size += chunk.length;
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new HttpError(413, '安装包体积超出 160 MB 限制');
+      }
+      if (header.length < 8) {
+        header = Buffer.concat([header, chunk.subarray(0, 8 - header.length)]);
+      }
+      digest.update(chunk);
+      if (!out.write(chunk)) {
+        await new Promise((resolveDrain, rejectDrain) => {
+          const onErr = err => { out.off('drain', onDrain); rejectDrain(err); };
+          const onDrain = () => { out.off('error', onErr); resolveDrain(); };
+          out.once('drain', onDrain);
+          out.once('error', onErr);
+        });
+      }
+    }
+    await new Promise((resolveEnd, rejectEnd) => {
+      out.once('error', rejectEnd);
+      out.end(() => resolveEnd());
+    });
+    if (size === 0) throw new HttpError(502, '拉取的安装包为空');
+    if (!validateMagicHeader(header, safeName.toLowerCase())) {
+      throw new HttpError(502, '安装包文件头校验失败');
+    }
+    const actualSha = digest.digest('hex');
+    const cleanExpected = cleanSha256(expectedSha256);
+    if (cleanExpected && actualSha !== cleanExpected) {
+      throw new HttpError(502, '安装包 SHA-256 校验不匹配');
+    }
+    await rename(tmpPath, finalPath);
+    return { path: finalPath, fileName: safeName, size, sha256: actualSha };
+  } catch (err) {
+    out.destroy();
+    await unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+}
+
 export async function syncGithubRelease(config = {}, { fetcher = fetch } = {}) {
   const repo = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(String(config.githubRepo || '').trim())
     ? String(config.githubRepo).trim()
@@ -452,13 +523,15 @@ function hostOf(urlStr) {
 
 export function buildDownloadSources(release = {}, originBase = '', localMeta = null) {
   const sources = [];
-  const r2Url = cleanUrl(release.r2PublicUrl || release.windowsUrl || '', { allowLocalHttp: true });
-  if (r2Url) {
+  const rawCdn = cleanUrl(release.r2PublicUrl || release.windowsUrl || '', { allowLocalHttp: true });
+  const cdnHost = rawCdn ? hostOf(rawCdn).toLowerCase() : '';
+  const isGithubHost = Boolean(cdnHost && (cdnHost === 'github.com' || cdnHost.endsWith('.github.com') || cdnHost === 'objects.githubusercontent.com'));
+  if (rawCdn && !isGithubHost) {
     sources.push({
       id: 'cloudflare',
       name: 'Cloudflare CDN',
-      domain: hostOf(r2Url) || 'cdn',
-      url: r2Url,
+      domain: hostOf(rawCdn) || 'cdn',
+      url: rawCdn,
       kind: 'cdn',
       speedLimitKbps: 0
     });
@@ -473,6 +546,11 @@ export function buildDownloadSources(release = {}, originBase = '', localMeta = 
       kind: 'server',
       speedLimitKbps: Number(release.downloadLimitKbps || 0)
     });
+  }
+  // 只要已配置服务端托管通道（Cloudflare CDN 或本站服务端）或模式非 github，不再下发 GitHub 镜像源
+  const mode = release.distributionMode || 'server';
+  if (sources.length > 0 || mode !== 'github') {
+    return sources;
   }
   const ghRaw = cleanUrl(release.githubAssetUrl || '', { allowLocalHttp: true });
   if (ghRaw) {

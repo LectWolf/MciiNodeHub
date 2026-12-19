@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { connect } from 'node:net';
+import { connect, createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -43,7 +43,7 @@ test('Tauri desktop exercises discovery, publishing, subscription editing, proxy
 
   const stack = await startLocalStack();
   cleanup.push(() => stack.close());
-  const app = await startServer({ ...stack, host: '127.0.0.1', port: 0, testCountry: 'CN' });
+  const app = await startServer({ ...stack, host: '127.0.0.1', port: 0, testCountry: 'CN', enableScheduler: false });
   cleanup.push(() => app.close());
 
   let probes = 0;
@@ -74,7 +74,8 @@ test('Tauri desktop exercises discovery, publishing, subscription editing, proxy
     upstream.on('error', () => socket.destroy());
     socket.on('error', () => upstream.destroy());
   });
-  for (const server of [fixture, proxy]) {
+  const rejectServer = createNetServer(socket => socket.destroy());
+  for (const server of [fixture, proxy, rejectServer]) {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     cleanup.push(() => new Promise(resolve => server.close(resolve)));
@@ -82,7 +83,7 @@ test('Tauri desktop exercises discovery, publishing, subscription editing, proxy
 
   const successful = { name: '本地可用节点', type: 'http', server: '127.0.0.1', port: proxy.address().port };
   const extraSuccess = { name: '增量新增可用节点', type: 'http', server: '127.0.0.1', port: proxy.address().port, username: 'inc', password: 'pw' };
-  const failing = { name: '本地失败节点', type: 'http', server: '127.0.0.1', port: await openPort() };
+  const failing = { name: '本地失败节点', type: 'http', server: '127.0.0.1', port: rejectServer.address().port };
   const filteredAd = { name: '剩余流量 100GB', type: 'http', server: '127.0.0.1', port: proxy.address().port };
   const testUrl = 'http://127.0.0.1:' + fixture.address().port + '/probe';
 
@@ -460,8 +461,10 @@ test('Tauri desktop exercises discovery, publishing, subscription editing, proxy
   await page.locator('#settings-concurrency-presets [data-concurrency="32"]').click();
   await capture('desktop-settings-light');
   await page.locator('#settings-nav [data-settings-tab="update"]').click();
-  await waitText('#update-current-version', 'v1.0.1');
-  await page.locator('#update-mirror-list [data-update-mirror="ghfast"]').getByText('推荐 · 最快').waitFor({ state: 'visible' });
+  const pkgVersion = JSON.parse(readFileSync(resolve('package.json'), 'utf8')).version;
+  await waitText('#update-current-version', `v${pkgVersion}`);
+  await page.getByText('服务端分发通道', { exact: true }).waitFor({ state: 'visible' });
+  await page.locator('#update-mirror-list [data-update-mirror="site"]').getByText('推荐 · 最快').waitFor({ state: 'visible' });
   await page.locator('#update-release-box').getByText(/v9\.9\.9/).first().waitFor({ state: 'visible' });
   await capture('desktop-settings-update-light');
   await page.locator('#update-install-btn').click();
@@ -499,6 +502,13 @@ test('Tauri desktop exercises discovery, publishing, subscription editing, proxy
 
   await page.getByRole('button', { name: '测试此节点：本地可用节点', exact: true }).click();
   await page.locator('#details-nodes .node-card').first().locator('.node-metric-value.state-pass', { hasText: /\d+ ms/ }).waitFor({ state: 'visible' });
+  await page.locator('#details-pick-available-btn').click();
+  await waitText('#details-picked-count', '已选 1 个');
+  await page.locator('#details-batch').waitFor({ state: 'visible' });
+  await page.locator('#details-select-available').waitFor({ state: 'visible' });
+  await page.locator('#details-clear').click();
+  await page.locator('#details-batch').waitFor({ state: 'hidden' });
+
   await page.locator('#details-stats-toggle').click();
   await page.locator('#details-overview .detail-stat-card').first().waitFor({ state: 'visible' });
   await page.getByText(/最近回报/).waitFor();

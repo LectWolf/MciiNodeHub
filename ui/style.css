@@ -248,6 +248,10 @@ label { display: grid; gap: 6px; font-weight: 550; font-size: 13px; }
   width: 38%;
   animation: progressSlide 1.2s ease-in-out infinite;
 }
+.custom-progress-fill.is-error {
+  background: var(--danger);
+  animation: none;
+}
 @keyframes progressSlide {
   0% { transform: translateX(-110%); }
   100% { transform: translateX(280%); }

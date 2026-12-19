@@ -133,12 +133,95 @@ test('Server Portal serves product overview, live stats, downloads & interactive
   });
   assert.ok(themeCenterDelta.dx <= 1.2 && themeCenterDelta.dy <= 1.2, `theme icon not centered: ${JSON.stringify(themeCenterDelta)}`);
 
+  // Seed a newer lower-availability source (1/2 passed) and a full source (maxUsers=1)
+  const partialConfigs = [
+    { name: 'US-OK', type: 'vless', server: 'us-ok.example', port: 443, uuid: '5fac9665-9db4-46dd-953a-d72fb7bedf6c' },
+    { name: 'US-FAIL', type: 'vless', server: 'us-fail.example', port: 444, uuid: '5fac9665-9db4-46dd-953a-d72fb7bedf6c' }
+  ];
+  const partialParsed = normalizeNodes(JSON.stringify(partialConfigs));
+  const partialSig = createHash('sha256').update(JSON.stringify(partialParsed.nodes)).digest('hex');
+  const partialTk = await (await fetch(`${app.url}/api/test-ticket`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'publish', draft: { signature: partialSig, upstream: null } })
+  })).json();
+  const partialPub = await fetch(`${app.url}/api/sources`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: '部分可用示例',
+      configs: partialConfigs,
+      ticket: partialTk.ticket,
+      results: partialParsed.nodes.map((n, idx) => ({ id: n.id, outcome: idx === 0 ? 'pass' : 'fail', delay: idx === 0 ? 120 : undefined, exitCountry: idx === 0 ? 'US' : undefined }))
+    })
+  });
+  assert.equal(partialPub.status, 201);
+
+  const fullConfigs = [{ name: 'HK-FULL', type: 'vless', server: 'hk-full.example', port: 443, uuid: '5fac9665-9db4-46dd-953a-d72fb7bedf6c' }];
+  const fullParsed = normalizeNodes(JSON.stringify(fullConfigs));
+  const fullSig = createHash('sha256').update(JSON.stringify(fullParsed.nodes)).digest('hex');
+  const fullTk = await (await fetch(`${app.url}/api/test-ticket`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'publish', draft: { signature: fullSig, upstream: null } })
+  })).json();
+  const fullPubRes = await fetch(`${app.url}/api/sources`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: '已满来源示例',
+      configs: fullConfigs,
+      maxUsers: 1,
+      ticket: fullTk.ticket,
+      results: fullParsed.nodes.map(n => ({ id: n.id, outcome: 'pass', delay: 30, exitCountry: 'HK' }))
+    })
+  });
+  assert.equal(fullPubRes.status, 201);
+  const fullPubJson = await fullPubRes.json();
+
+  const subUser = await (await fetch(`${app.url}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'portal_sub', displayName: '订阅者', password: 'test-password-123' })
+  })).json();
+  const subCreateRes = await fetch(`${app.url}/api/subscriptions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${subUser.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: '占满名额',
+      sources: [{ id: fullPubJson.id, version: fullPubJson.version, follow: true }],
+      profileId: 0
+    })
+  });
+  assert.equal(subCreateRes.status, 201);
+
+  // Verify /api/public/sources default sort is availability-first & excludes full sources
+  const pubListJson = await (await fetch(`${app.url}/api/public/sources`)).json();
+  assert.equal(pubListJson.items.some(i => i.title === '已满来源示例'), false);
+  assert.equal(pubListJson.items[0].title, '日本专线示例');
+  assert.equal(pubListJson.items[1].title, '部分可用示例');
+
+  // Verify official rule profile ETag/304 & source-options Cache-Control headers
+  const optRes = await fetch(`${app.url}/api/source-options`, { headers: { Authorization: `Bearer ${token}` } });
+  assert.equal(optRes.status, 200);
+  assert.match(optRes.headers.get('cache-control') || '', /max-age=300/);
+  const profRes = await fetch(`${app.url}/api/rule-profiles/0`, { headers: { Authorization: `Bearer ${token}` } });
+  assert.equal(profRes.status, 200);
+  const profEtag = profRes.headers.get('etag');
+  assert.ok(profEtag);
+  assert.match(profRes.headers.get('cache-control') || '', /max-age=300/);
+  const prof304 = await fetch(`${app.url}/api/rule-profiles/0`, {
+    headers: { Authorization: `Bearer ${token}`, 'If-None-Match': profEtag }
+  });
+  assert.equal(prof304.status, 304);
+
   // Verify live read-only public sources list & node preview modal (no sensitive config leaked)
   const pubCard = page.locator('#portal-sources-grid .pub-source-card', { hasText: '日本专线示例' });
   await pubCard.waitFor({ state: 'visible' });
-  const pubListJson = await (await fetch(`${app.url}/api/public/sources`)).json();
   const seededId = pubListJson.items[0].id;
   const pubNodesJson = await (await fetch(`${app.url}/api/public/sources/${seededId}/nodes`)).json();
+  const pubNodesCached = await (await fetch(`${app.url}/api/public/sources/${seededId}/nodes`)).json();
+  assert.equal(pubNodesCached.totalNodes, pubNodesJson.totalNodes);
   assert.equal(pubNodesJson.totalNodes, 6);
   for (const field of ['server', 'port', 'uuid', 'password', 'upstreamUrl', 'upstream_url']) {
     assert.equal(Object.hasOwn(pubNodesJson.source, field), false);

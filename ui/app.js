@@ -262,6 +262,7 @@ const state = {
   selectedMirror: null,
   engineInstalling: false,
   updateMirrors: [],
+  updateMirrorsProbed: false,
   selectedUpdateMirror: 'auto',
   updateInfo: null,
   updateChecking: false,
@@ -1931,6 +1932,8 @@ async function openDetails(item) {
   await showTab('details');
   drawDetailsHeader();
   renderDetailsSkeleton();
+  $('details-pagination').hidden = true;
+  $('details-pagination').replaceChildren();
 
   try {
     const [packet, snapshot] = await Promise.all([
@@ -2035,9 +2038,9 @@ function updateDetailsImportButton() {
   const testing=activeTest?.area==='details';
   const importBtn=$('details-import');
   $('details-batch').hidden=!count && !testing;
-  for (const id of ['details-clear','details-all','details-invert','details-import','details-picked-count']) $(id).hidden=!count;
+  for (const id of ['details-clear','details-all','details-invert','details-select-available','details-import','details-picked-count']) $(id).hidden=!count;
   $('details-picked-count').textContent=count ? '已选 '+count+' 个':'';
-  $('details-test').hidden=!count || api.isWeb;
+  $('details-test').hidden=!count || api.isWeb || testing;
   $('details-test').disabled=!count || Boolean(activeTest);
   importBtn.disabled=!count || full || testing;
   importBtn.dataset.tip=full ? '使用名额已满':'加入工作台';
@@ -2614,17 +2617,47 @@ $('batch-invert').onclick=()=>{
   drawCards();
 };
 
+function isDetailNodeAvailable(nodeId, sample) {
+  const local = state.results.get(nodeId);
+  if (local) return local.outcome === 'pass';
+  if (sample?.usage && sample.usage.total > 0) return sample.usage.passed > 0;
+  if (sample?.providerRetest) return sample.providerRetest.outcome === 'pass';
+  if (sample?.provider) return sample.provider.outcome === 'pass';
+  return false;
+}
+
 function changeDetailsSelection(mode) {
   const controls=selectionControls('details');
-  if (mode==='clear') state.detailPicked.clear();
-  else for (const {id} of controls) {
-    if (mode==='invert' && state.detailPicked.has(id)) state.detailPicked.delete(id);
-    else state.detailPicked.add(id);
+  if (mode==='clear') {
+    state.detailPicked.clear();
+  } else if (mode==='available') {
+    const sampleById = new Map((state.detail?.snapshot?.nodes || []).map(n => [n.id, n]));
+    let matched = 0;
+    for (const {id} of controls) {
+      if (isDetailNodeAvailable(id, sampleById.get(id))) {
+        state.detailPicked.add(id);
+        matched++;
+      } else {
+        state.detailPicked.delete(id);
+      }
+    }
+    if (!matched) {
+      message('当前列表暂无已验证可用的节点');
+    } else {
+      message(`已选中 ${matched} 个可用节点`);
+    }
+  } else {
+    for (const {id} of controls) {
+      if (mode==='invert' && state.detailPicked.has(id)) state.detailPicked.delete(id);
+      else state.detailPicked.add(id);
+    }
   }
   paintSelection('details',controls,state.detailPicked);
 }
 $('details-all').onclick=()=>changeDetailsSelection('all');
 $('details-invert').onclick=()=>changeDetailsSelection('invert');
+$('details-select-available').onclick=()=>changeDetailsSelection('available');
+$('details-pick-available-btn').onclick=()=>changeDetailsSelection('available');
 $('details-clear').onclick=()=>changeDetailsSelection('clear');
 
 const testControls={
@@ -5003,6 +5036,29 @@ function invalidateParsedRules(profile) {
   profile._parsedRulesRef = null;
 }
 
+const OFFICIAL_PROFILE_CACHE_KEY = 'mcii.officialRuleProfile.v1';
+const OFFICIAL_PROFILE_CACHE_TTL = 24 * 60 * 60 * 1000;
+const OFFICIAL_PROFILE_REFRESH_AGE = 60 * 60 * 1000;
+
+function readCachedOfficialProfile() {
+  try {
+    const raw = localStorage.getItem(OFFICIAL_PROFILE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.profile || typeof parsed.savedAt !== 'number') return null;
+    if (Date.now() - parsed.savedAt > OFFICIAL_PROFILE_CACHE_TTL) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedOfficialProfile(profile) {
+  try {
+    localStorage.setItem(OFFICIAL_PROFILE_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), profile }));
+  } catch {}
+}
+
 async function openRuleProfile(id) {
   const key = String(id);
   const cached = state.ruleProfileCache.get(key);
@@ -5012,7 +5068,26 @@ async function openRuleProfile(id) {
     renderRuleEditor();
     return;
   }
+  if (key === '0') {
+    const stored = readCachedOfficialProfile();
+    if (stored) {
+      const cloned = structuredClone(stored.profile);
+      state.ruleProfileCache.set('0', cloned);
+      state.editingRule = cloned;
+      state.rulePage = 0;
+      renderRuleEditor();
+      if (Date.now() - stored.savedAt > OFFICIAL_PROFILE_REFRESH_AGE) {
+        api.ruleProfiles('0').then(fresh => {
+          writeCachedOfficialProfile(fresh);
+          const freshClone = structuredClone(fresh);
+          state.ruleProfileCache.set('0', freshClone);
+        }).catch(() => {});
+      }
+      return;
+    }
+  }
   const profile = await api.ruleProfiles(key);
+  if (key === '0') writeCachedOfficialProfile(profile);
   const cloned = structuredClone(profile);
   state.ruleProfileCache.set(key, cloned);
   state.editingRule = cloned;
@@ -5021,7 +5096,9 @@ async function openRuleProfile(id) {
 }
 
 async function copyOfficialAsPrivate() {
-  const official = await api.ruleProfiles('0');
+  const cached = state.ruleProfileCache.get('0') || readCachedOfficialProfile()?.profile;
+  const official = cached ? structuredClone(cached) : await api.ruleProfiles('0');
+  if (!cached) writeCachedOfficialProfile(official);
   const copy = {
     name: `${official.name} · 私人副本`,
     routingEnabled: official.routingEnabled,
@@ -5731,19 +5808,20 @@ function switchSettingsTab(tab) {
     pane.hidden = pane.dataset.settingsPane !== next;
   }
   if (next === 'update' && !api.isWeb) {
-    if (!state.updateMirrors.length) void probeUpdateMirrors();
+    if (!state.updateMirrorsProbed) void probeUpdateMirrors({ force: false });
     if (!state.updateInfo && !state.updateChecking) void checkForAppUpdate({ silent: true });
   }
 }
 
 const UPDATE_MIRROR_META = {
-  auto: { name: '自动优选（最快可用源）', domain: '每次更新前自动测速选择推荐源' },
-  site: { name: 'MCII 官方站点', domain: '从网页服务端限速拉取更新包' },
-  cloudflare: { name: 'Cloudflare CDN 加速', domain: '通过 R2 / CDN 分发更新包' },
-  official: { name: 'GitHub 官方源', domain: 'github.com' },
-  ghfast: { name: 'GHFast 镜像加速', domain: 'ghfast.top' },
-  'gh-proxy': { name: 'GH-Proxy 镜像加速', domain: 'gh-proxy.com' },
-  'ghproxy-net': { name: 'GHProxy.net 镜像', domain: 'ghproxy.net' }
+  auto: { name: '自动优选（服务端通道优先）', domain: '优先 Cloudflare CDN / 本站直连并自动择优' },
+  site: { name: '本站服务端', domain: '服务端直连' },
+  cloudflare: { name: 'Cloudflare CDN', domain: 'Cloudflare R2' },
+  github: { name: 'GitHub 备用源', domain: 'github.com' },
+  official: { name: 'GitHub 官方备用', domain: 'github.com' },
+  ghfast: { name: 'GHFast 备用镜像', domain: 'ghfast.top' },
+  'gh-proxy': { name: 'GH-Proxy 备用镜像', domain: 'gh-proxy.com' },
+  'ghproxy-net': { name: 'GHProxy.net 备用镜像', domain: 'ghproxy.net' }
 };
 const UPDATE_PHASE_LABELS = {
   connecting: '正在连接更新源…',
@@ -5768,13 +5846,23 @@ function renderUpdateMirrorList(probing = false) {
   if (!list) return;
   list.replaceChildren();
   if (probing) {
-    for (const id of ['official', 'ghfast', 'gh-proxy', 'ghproxy-net']) {
-      const meta = UPDATE_MIRROR_META[id] || { name: id, domain: id };
+    const known = state.updateInfo?.sources?.length ? state.updateInfo.sources : [];
+    if (!known.length) {
+      list.append(element('p', '正在探测服务端下发的下载通道…', 'empty'));
+      return;
+    }
+    for (const src of known) {
+      const meta = UPDATE_MIRROR_META[src.id] || {};
       const row = element('div', null, 'mirror-card');
       const info = element('div', null, 'mirror-info');
-      info.append(element('div', meta.name, 'mirror-title-line'), element('span', meta.domain, 'mirror-domain'));
+      info.append(
+        element('div', src.name || meta.name || src.id, 'mirror-title-line'),
+        element('span', src.domain || meta.domain || src.id, 'mirror-domain')
+      );
       const lat = element('div', null, 'mirror-latency');
-      lat.append(element('span', '测速中…', 'muted'));
+      const spinning = element('span', null, 'is-probing');
+      spinning.append(icons.createIcon('spinner'), element('span', '测速中…'));
+      lat.append(spinning);
       row.append(info, lat);
       list.append(row);
     }
@@ -5783,8 +5871,12 @@ function renderUpdateMirrorList(probing = false) {
 
   const bestObj = state.updateMirrors.find(m => m.firstByteMs !== null && m.firstByteMs !== undefined) || null;
   const bestId = bestObj?.id || null;
+  if (!state.updateMirrors.length) {
+    list.append(element('p', '暂无可用的服务端分发通道，可点击「重新测速」重试。', 'empty'));
+    return;
+  }
   const rows = [
-    { id: 'auto', name: '自动优选', domain: '并行测速并按最快通道下载', firstByteMs: bestId ? 0 : null, elapsedMs: null, isAuto: true },
+    { id: 'auto', name: '自动优选', domain: '优先 Cloudflare CDN / 本站直连并自动择优', firstByteMs: bestId ? 0 : null, elapsedMs: null, isAuto: true },
     ...state.updateMirrors
   ];
   if (!state.selectedUpdateMirror) state.selectedUpdateMirror = 'auto';
@@ -5830,13 +5922,18 @@ function renderUpdateMirrorList(probing = false) {
   }
 }
 
-async function probeUpdateMirrors() {
+async function probeUpdateMirrors({ force = false } = {}) {
   if (api.isWeb || state.updateInstalling) return;
+  if (!force && state.updateMirrorsProbed && state.updateMirrors.length) {
+    renderUpdateMirrorList(false);
+    return;
+  }
   const reprobeBtn = $('update-reprobe-btn');
   if (reprobeBtn) reprobeBtn.disabled = true;
   renderUpdateMirrorList(true);
   try {
     state.updateMirrors = await api.updateMirrors();
+    state.updateMirrorsProbed = true;
     renderUpdateMirrorList(false);
   } catch {
     state.updateMirrors = [];
@@ -5938,6 +6035,7 @@ async function startAppUpdateInstall() {
   const phaseEl = $('update-phase');
   const bytesEl = $('update-bytes');
   pBox.hidden = false;
+  fill.classList.remove('is-error');
   fill.classList.add('is-indeterminate');
   fill.style.width = '';
   phaseEl.textContent = '正在准备下载新版本…';
@@ -5976,8 +6074,13 @@ async function startAppUpdateInstall() {
     phaseEl.textContent = res.restarted ? '更新已应用，正在重启…' : '新版本已完成下载校验并暂存';
     message(res.restarted ? '更新安装完成，正在自动重启…' : `新版本已通过 ${UPDATE_MIRROR_META[res.mirror]?.name || res.mirror} 校验就绪`);
   } catch (error) {
+    fill.classList.remove('is-indeterminate');
+    fill.classList.add('is-error');
+    if (!fill.style.width || fill.style.width === '0%') fill.style.width = '100%';
+    const errText = errorMessage(error, '下载失败，请稍后重试');
     phaseEl.textContent = '更新失败';
-    message(errorMessage(error, '更新下载失败，请切换其他镜像源再试'), true);
+    bytesEl.textContent = errText;
+    message(errText, true);
   } finally {
     if (unlistenUpdateProgress) { unlistenUpdateProgress(); unlistenUpdateProgress = null; }
     state.updateInstalling = false;
@@ -6179,7 +6282,7 @@ async function openSettingsModal(initialTab = 'proxy') {
   $('settings-concurrency').value = String(state.settings.testConcurrency || 32);
   $('settings-mixed-port').value = String(state.settings.mixedPort ?? 17890);
   const repoInput = $('settings-update-repo');
-  if (repoInput) repoInput.value = state.settings.updateRepo || 'MCII-Official/MciiNodeHub';
+  if (repoInput) repoInput.value = state.settings.updateRepo || 'LectWolf/MciiNodeHub';
   state.selectedUpdateMirror = state.settings.updateSource || 'auto';
   setAutoCheckUpdateState(state.settings.autoCheckUpdate !== false);
   if (!api.isWeb && api.appVersion) {
@@ -6490,7 +6593,7 @@ $('settings-close-behavior').onclick=event=>{
   if (control) setCloseBehavior(control.dataset.closeBehavior);
 };
 $('update-check-btn').onclick = () => void checkForAppUpdate({ silent: false });
-$('update-reprobe-btn').onclick = () => void probeUpdateMirrors();
+$('update-reprobe-btn').onclick = () => void probeUpdateMirrors({ force: true });
 $('update-install-btn').onclick = () => void startAppUpdateInstall();
 $('update-auto-check-toggle').onclick = () => {
   const cur = $('update-auto-check-toggle').getAttribute('aria-checked') === 'true';

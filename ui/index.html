@@ -327,6 +327,10 @@
                 <span class="search-icon" data-icon-slot="search" aria-hidden="true"></span>
                 <input type="text" id="details-node-filter" placeholder="筛选当前页节点或协议…" aria-label="筛选节点">
               </div>
+              <button type="button" id="details-pick-available-btn" class="quiet compact-btn" data-tip="一键选中当前列表可用节点">
+                <span data-icon-slot="added" aria-hidden="true"></span>
+                <span>选可用</span>
+              </button>
             </div>
             <span id="details-sampling" class="muted details-sampling"></span>
           </div>
@@ -334,13 +338,14 @@
 
         <div id="details-nodes" class="node-grid" role="list" aria-label="节点列表与测速"></div>
 
-        <div class="details-bottom-bar" id="details-pagination"></div>
+        <div class="details-bottom-bar" id="details-pagination" hidden></div>
         <div id="details-batch" class="discover-batch" role="toolbar" aria-label="节点批量操作" hidden>
           <button type="button" id="details-all" class="icon-btn" data-tip="全选当前列表" aria-label="全选当前列表"><span data-icon-slot="check"></span></button>
           <button type="button" id="details-invert" class="icon-btn" data-tip="反选当前列表" aria-label="反选当前列表"><span data-icon-slot="rotateCcw"></span></button>
+          <button type="button" id="details-select-available" class="icon-btn" data-tip="选择可用节点" data-tip-sub="一键选中当前列表中已验证可用的节点" aria-label="选择可用节点"><span data-icon-slot="added" aria-hidden="true"></span></button>
           <button type="button" id="details-test" class="icon-btn" aria-label="测速所选节点" data-tip="测速所选节点"><span data-icon-slot="bolt" aria-hidden="true"></span></button>
-          <button type="button" id="details-import" class="icon-btn" aria-label="加入工作台" data-tip="加入工作台" disabled><span data-icon-slot="compose" aria-hidden="true"></span></button>
           <button type="button" id="details-test-cancel" class="icon-btn" aria-label="取消测速" data-tip="取消测速" hidden><span data-icon-slot="stop" aria-hidden="true"></span></button>
+          <button type="button" id="details-import" class="icon-btn" aria-label="加入工作台" data-tip="加入工作台" disabled><span data-icon-slot="compose" aria-hidden="true"></span></button>
           <span id="details-picked-count"></span>
           <span id="details-test-progress" role="status" hidden></span>
           <button type="button" id="details-clear" class="icon-btn batch-close" data-tip="关闭并清空选择" aria-label="关闭并清空选择"><span data-icon-slot="close"></span></button>
@@ -1050,8 +1055,8 @@
             <div class="settings-section-card">
               <div class="settings-card-head-inline">
                 <div>
-                  <h3>更新来源与镜像测速</h3>
-                  <p class="muted">打开即测速，默认推荐最快可达的 GitHub 官方或镜像加速源。</p>
+                  <h3>服务端分发通道</h3>
+                  <p class="muted">由服务端统一下发 Cloudflare CDN、本站直连等下载通道，自动择优下载。</p>
                 </div>
                 <button type="button" id="update-reprobe-btn" class="quiet compact-btn">重新测速</button>
               </div>

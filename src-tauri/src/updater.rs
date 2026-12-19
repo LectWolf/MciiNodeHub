@@ -219,7 +219,7 @@ fn build_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
 fn build_download_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-        .read_timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .read_timeout(Duration::from_secs(20))
         .user_agent(format!("MciiNodeHub/{CURRENT_VERSION}"))
         .build()
         .map_err(|e| format!("无法初始化下载客户端: {e}"))
@@ -431,6 +431,20 @@ async fn probe_one_source(
     }
 }
 
+fn source_priority(kind: &str, id: &str) -> u8 {
+    match kind {
+        "cdn" => 0,
+        "server" => 1,
+        "direct" => 2,
+        "mirror" => 3,
+        _ => match id {
+            "cloudflare" => 0,
+            "site" => 1,
+            _ => 3,
+        },
+    }
+}
+
 pub async fn probe_mirrors(state: &AppState) -> Result<Vec<UpdateMirrorProbe>, String> {
     let web = fetch_server_release(state).await?;
     let sources = resolve_server_sources(&web);
@@ -447,7 +461,13 @@ pub async fn probe_mirrors(state: &AppState) -> Result<Vec<UpdateMirrorProbe>, S
     while let Some(res) = set.join_next().await {
         out.push(res.map_err(|e| format!("更新源测速中断: {e}"))?);
     }
-    out.sort_by_key(|p| (p.first_byte_ms.is_none(), p.elapsed_ms.unwrap_or(u64::MAX)));
+    out.sort_by_key(|p| {
+        (
+            p.first_byte_ms.is_none(),
+            source_priority(&p.kind, &p.id),
+            p.elapsed_ms.unwrap_or(u64::MAX),
+        )
+    });
     Ok(out)
 }
 
@@ -521,11 +541,26 @@ fn order_download_candidates(
     probed: &[UpdateMirrorProbe],
 ) -> Vec<UpdateDownloadSource> {
     if !probed.is_empty() {
-        let rank: std::collections::HashMap<&str, (bool, u64)> = probed
+        let rank: std::collections::HashMap<&str, (bool, u8, u64)> = probed
             .iter()
-            .map(|p| (p.id.as_str(), (p.first_byte_ms.is_none(), p.elapsed_ms.unwrap_or(u64::MAX))))
+            .map(|p| {
+                (
+                    p.id.as_str(),
+                    (
+                        p.first_byte_ms.is_none(),
+                        source_priority(&p.kind, &p.id),
+                        p.elapsed_ms.unwrap_or(u64::MAX),
+                    ),
+                )
+            })
             .collect();
-        candidates.sort_by_key(|c| rank.get(c.id.as_str()).copied().unwrap_or((true, u64::MAX)));
+        candidates.sort_by_key(|c| {
+            rank.get(c.id.as_str())
+                .copied()
+                .unwrap_or((true, source_priority(&c.kind, &c.id), u64::MAX))
+        });
+    } else {
+        candidates.sort_by_key(|c| source_priority(&c.kind, &c.id));
     }
     if let Some(pref) = preferred.filter(|p| !p.is_empty() && *p != "auto") {
         if let Some(idx) = candidates.iter().position(|c| c.id == pref) {
@@ -633,6 +668,11 @@ pub async fn install_update(
 
     for src in ordered {
         let mid = src.id;
+        let label = if src.name.trim().is_empty() {
+            mid.clone()
+        } else {
+            src.name.trim().to_string()
+        };
         let target_url = src.url;
         let limit_bps = speed_limit_kbps.or(src.speed_limit_kbps).unwrap_or(0) * 1024;
         let emit_progress = |phase: &'static str, received: usize, total: Option<u64>| {
@@ -647,57 +687,98 @@ pub async fn install_update(
             );
         };
         emit_progress("connecting", 0, None);
-        let mut resp = match client.get(&target_url).send().await {
-            Ok(r) if r.status().is_success() => r,
-            Ok(r) => {
-                last_err = format!("{mid} 返回 HTTP {}", r.status().as_u16());
-                continue;
-            }
-            Err(e) => {
-                last_err = format!("连接 {mid} 失败: {e}");
-                continue;
-            }
-        };
-        let total = resp.content_length();
-        if total.is_some_and(|n| n > MAX_UPDATE_BYTES as u64) {
-            last_err = "更新包体积超出限制".into();
-            continue;
-        }
-        let mut buf = Vec::new();
-        let dl_started = Instant::now();
+        let mut buf: Vec<u8> = Vec::new();
+        let mut expected_total: Option<u64> = None;
+        let mut resume_attempts: u8 = 0;
+        let mut restarted_from_200 = false;
+        let mut dl_started = Instant::now();
+        let mut dl_base_len: usize = 0;
         let mut last_tick = Instant::now();
-        let mut failed_stream = false;
-        emit_progress("downloading", 0, total);
-        while let Some(chunk) = match resp.chunk().await {
-            Ok(c) => c,
-            Err(e) => {
-                last_err = format!("{mid} 下载中断: {e}");
-                failed_stream = true;
-                None
+        let mut downloaded_ok = false;
+
+        loop {
+            let is_resume = !buf.is_empty();
+            let mut req = client.get(&target_url);
+            if is_resume {
+                req = req.header(reqwest::header::RANGE, format!("bytes={}-", buf.len()));
             }
-        } {
-            if buf.len() + chunk.len() > MAX_UPDATE_BYTES {
+            let mut resp = match req.send().await {
+                Ok(r) if is_resume && r.status() == reqwest::StatusCode::PARTIAL_CONTENT => r,
+                Ok(r) if is_resume && r.status() == reqwest::StatusCode::OK && !restarted_from_200 => {
+                    restarted_from_200 = true;
+                    buf.clear();
+                    expected_total = r.content_length();
+                    dl_started = Instant::now();
+                    dl_base_len = 0;
+                    r
+                }
+                Ok(r) if !is_resume && r.status().is_success() => {
+                    expected_total = r.content_length();
+                    dl_started = Instant::now();
+                    dl_base_len = 0;
+                    r
+                }
+                Ok(r) => {
+                    last_err = format!("{label} 返回 HTTP {}", r.status().as_u16());
+                    break;
+                }
+                Err(e) => {
+                    last_err = format!("连接 {label} 失败: {e}");
+                    break;
+                }
+            };
+            if expected_total.is_some_and(|n| n > MAX_UPDATE_BYTES as u64) {
                 last_err = "更新包体积超出限制".into();
-                failed_stream = true;
                 break;
             }
-            buf.extend_from_slice(&chunk);
-            if limit_bps > 0 {
-                let expected_ms = (buf.len() as u128 * 1000) / limit_bps as u128;
-                let elapsed_ms = dl_started.elapsed().as_millis();
-                if expected_ms > elapsed_ms + 10 {
-                    let wait = (expected_ms - elapsed_ms).min(1500) as u64;
-                    tokio::time::sleep(Duration::from_millis(wait)).await;
+            let mut failed_stream = false;
+            emit_progress("downloading", buf.len(), expected_total);
+            while let Some(chunk) = match resp.chunk().await {
+                Ok(c) => c,
+                Err(e) => {
+                    last_err = format!("{label} 下载中断: {e}");
+                    failed_stream = true;
+                    None
+                }
+            } {
+                if buf.len() + chunk.len() > MAX_UPDATE_BYTES {
+                    last_err = "更新包体积超出限制".into();
+                    failed_stream = true;
+                    resume_attempts = 2;
+                    break;
+                }
+                buf.extend_from_slice(&chunk);
+                if limit_bps > 0 {
+                    let gained = buf.len().saturating_sub(dl_base_len);
+                    let expected_ms = (gained as u128 * 1000) / limit_bps as u128;
+                    let elapsed_ms = dl_started.elapsed().as_millis();
+                    if expected_ms > elapsed_ms + 10 {
+                        let wait = (expected_ms - elapsed_ms).min(1500) as u64;
+                        tokio::time::sleep(Duration::from_millis(wait)).await;
+                    }
+                }
+                if last_tick.elapsed() >= Duration::from_millis(120) {
+                    emit_progress("downloading", buf.len(), expected_total);
+                    last_tick = Instant::now();
                 }
             }
-            if last_tick.elapsed() >= Duration::from_millis(120) {
-                emit_progress("downloading", buf.len(), total);
-                last_tick = Instant::now();
+            if !failed_stream {
+                downloaded_ok = true;
+                break;
             }
+            if !buf.is_empty() && resume_attempts < 2 {
+                resume_attempts += 1;
+                dl_started = Instant::now();
+                dl_base_len = buf.len();
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                continue;
+            }
+            break;
         }
-        if failed_stream {
+        if !downloaded_ok {
             continue;
         }
+        let total = expected_total;
         emit_progress("verifying", buf.len(), total);
         if let Some(expected) = expected_sha256
             .as_deref()
@@ -706,7 +787,7 @@ pub async fn install_update(
         {
             let actual = sha256_hex(&buf);
             if actual != expected {
-                last_err = format!("{mid} 更新包 SHA-256 校验失败");
+                last_err = format!("{label} 更新包 SHA-256 校验失败");
                 continue;
             }
         }
@@ -946,5 +1027,51 @@ mod tests {
         assert_eq!(auto_order[0].id, "cloudflare");
         let manual_order = order_download_candidates(sources, Some("site"), &probed);
         assert_eq!(manual_order[0].id, "site");
+
+        // Server/CDN always outranks GitHub mirror even if mirror responds slightly faster
+        let mixed = vec![
+            UpdateDownloadSource {
+                id: "github".into(),
+                name: "GitHub".into(),
+                domain: "github.com".into(),
+                url: "https://github.com/example/app.exe".into(),
+                kind: "mirror".into(),
+                speed_limit_kbps: None,
+            },
+            UpdateDownloadSource {
+                id: "site".into(),
+                name: "本站".into(),
+                domain: "proxy.mcii.cc".into(),
+                url: "https://proxy.mcii.cc/api/client/download/windows?direct=1".into(),
+                kind: "server".into(),
+                speed_limit_kbps: Some(1024),
+            },
+        ];
+        let mixed_probed = vec![
+            UpdateMirrorProbe {
+                id: "github".into(),
+                name: "GitHub".into(),
+                domain: "github.com".into(),
+                url: "https://github.com/example/app.exe".into(),
+                kind: "mirror".into(),
+                speed_limit_kbps: None,
+                first_byte_ms: Some(15),
+                elapsed_ms: Some(15),
+            },
+            UpdateMirrorProbe {
+                id: "site".into(),
+                name: "本站".into(),
+                domain: "proxy.mcii.cc".into(),
+                url: "https://proxy.mcii.cc/api/client/download/windows?direct=1".into(),
+                kind: "server".into(),
+                speed_limit_kbps: Some(1024),
+                first_byte_ms: Some(90),
+                elapsed_ms: Some(90),
+            },
+        ];
+        assert_eq!(
+            order_download_candidates(mixed, Some("auto"), &mixed_probed)[0].id,
+            "site"
+        );
     }
 }

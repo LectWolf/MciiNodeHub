@@ -7,6 +7,7 @@ import { detectExportFormat, nodeToShareUri, renderV2raySubscription } from '../
 import { codeEmailTemplate, previewEmailTemplate, testEmailTemplate } from '../src/mailer.js';
 import {
   buildDownloadSources,
+  downloadReleaseAssetToLocal,
   maskClientRelease,
   normalizeClientRelease,
   signR2PutHeaders,
@@ -283,11 +284,29 @@ test('release distribution masks secrets, signs R2 SigV4, builds multi-channel s
   assert.equal(masked.r2SecretAccessKey, undefined);
   assert.equal(masked.githubToken, undefined);
 
+  // When Cloudflare R2 or local server binary exists, only server-managed channels are returned (no GitHub mirrors)
   const sources = buildDownloadSources(rel, 'https://sub.mcii.cc', { size: 1024 });
-  assert.equal(sources[0].id, 'cloudflare');
-  assert.equal(sources[1].id, 'site');
-  assert.ok(sources.some(s => s.id === 'github'));
-  assert.ok(sources.some(s => s.id === 'ghfast'));
+  assert.deepEqual(sources.map(s => s.id), ['cloudflare', 'site']);
+
+  // Fallback to GitHub mirrors only when distributionMode is 'github' and neither R2 nor local binary exists
+  const ghOnlyRel = normalizeClientRelease({
+    version: '1.0.0',
+    distributionMode: 'github',
+    githubAssetUrl: 'https://github.com/LectWolf/MciiNodeHub/releases/download/v1.0.0/MCII-Desktop-Windows-x64-Portable.exe'
+  });
+  const ghSources = buildDownloadSources(ghOnlyRel, 'https://sub.mcii.cc', null);
+  assert.ok(ghSources.some(s => s.id === 'github'));
+  assert.ok(ghSources.some(s => s.id === 'ghfast'));
+
+  // Ignore github.com links masquerading as CDN URL
+  const fakeCdnRel = normalizeClientRelease({
+    version: '1.0.0',
+    distributionMode: 'server',
+    windowsUrl: 'https://github.com/LectWolf/MciiNodeHub/releases/download/v1.0.0/app.exe',
+    githubAssetUrl: 'https://github.com/LectWolf/MciiNodeHub/releases/download/v1.0.0/app.exe'
+  });
+  const siteOnlySources = buildDownloadSources(fakeCdnRel, 'https://sub.mcii.cc', { size: 1024 });
+  assert.deepEqual(siteOnlySources.map(s => s.id), ['site']);
 
   const signed = signR2PutHeaders({
     endpointUrl: 'https://acct123.r2.cloudflarestorage.com',
@@ -328,4 +347,45 @@ test('release distribution masks secrets, signs R2 SigV4, builds multi-channel s
     { adminEmails: new Set(['admin@example.com']) }
   );
   assert.equal(promoted.is_admin, true);
+});
+
+test('downloadReleaseAssetToLocal validates magic header and sha256 atomically', async () => {
+  const { mkdtemp, rm, readFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createHash } = await import('node:crypto');
+  const prevDir = process.env.MCII_RELEASES_DIR;
+  const dir = await mkdtemp(join(tmpdir(), 'mcii-rel-test-'));
+  process.env.MCII_RELEASES_DIR = dir;
+  try {
+    const exeBytes = Buffer.from('MZfake-windows-binary-payload');
+    const sha = createHash('sha256').update(exeBytes).digest('hex');
+    const saved = await downloadReleaseAssetToLocal('https://example.com/MCII-Test.exe', {
+      fileName: 'MCII-Test.exe',
+      expectedSha256: sha,
+      fetcher: async () => new Response(exeBytes, {
+        status: 200,
+        headers: { 'Content-Length': String(exeBytes.length) }
+      })
+    });
+    assert.equal(saved.fileName, 'MCII-Test.exe');
+    assert.equal(saved.size, exeBytes.length);
+    assert.equal(saved.sha256, sha);
+    assert.deepEqual(await readFile(saved.path), exeBytes);
+
+    await assert.rejects(() => downloadReleaseAssetToLocal('https://example.com/bad.exe', {
+      fileName: 'bad.exe',
+      expectedSha256: '0'.repeat(64),
+      fetcher: async () => new Response(exeBytes, { status: 200 })
+    }), /SHA-256/);
+
+    await assert.rejects(() => downloadReleaseAssetToLocal('https://example.com/not-pe.exe', {
+      fileName: 'not-pe.exe',
+      fetcher: async () => new Response(Buffer.from('not-an-exe'), { status: 200 })
+    }), /文件头/);
+  } finally {
+    if (prevDir === undefined) delete process.env.MCII_RELEASES_DIR;
+    else process.env.MCII_RELEASES_DIR = prevDir;
+    await rm(dir, { recursive: true, force: true });
+  }
 });

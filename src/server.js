@@ -23,6 +23,7 @@ import { cleanEmail, checkPasswordPolicy, createAuthHandlers, verifyEmailCode } 
 import { createAdminHandlers } from './admin-routes.js';
 import {
   buildDownloadSources,
+  downloadReleaseAssetToLocal,
   normalizeClientRelease,
   resolveUploadedBinary,
   sealReleaseSecrets,
@@ -556,6 +557,9 @@ export async function startServer(options={}) {
   const key=(...parts)=>prefix+parts.join(':');
   const get=(...parts)=>cache.get(key(...parts));
   const invalidate=()=>cache.incr(key('catalog-revision'));
+  const officialProfileJson=Buffer.from(JSON.stringify(officialProfile),'utf8');
+  const officialProfileEtag=`"${hash(officialProfileJson).toString('hex').slice(0,20)}"`;
+  let officialProfileGzip=null;
   const dummyHash=await bcrypt.hash(passwordBytes(tempToken()),10);
   let refreshing=0;
 
@@ -822,10 +826,46 @@ export async function startServer(options={}) {
     };
     try {
       const fetched=await syncGithubRelease(cfg);
-      const next=normalizeClientRelease({
+      let next=normalizeClientRelease({
         ...fetched,
         version:override.preferGithubVersion!==false ? fetched.version : current.version
       },current);
+      const needsMirror=Boolean(fetched.githubAssetUrl) && (
+        !resolveUploadedBinary(current) ||
+        (fetched.githubSha256 && current.uploadedSha256!==fetched.githubSha256) ||
+        current.githubVersion!==fetched.githubVersion
+      );
+      if (needsMirror) {
+        try {
+          const downloaded=await downloadReleaseAssetToLocal(fetched.githubAssetUrl,{
+            fileName:fetched.githubAssetName || 'MCII-Desktop-Windows-x64.exe',
+            expectedSha256:fetched.githubSha256
+          });
+          next=normalizeClientRelease({
+            uploadedFileName:downloaded.fileName,
+            uploadedSha256:downloaded.sha256,
+            uploadedSize:downloaded.size,
+            uploadedAt:new Date().toISOString(),
+            windowsFileName:downloaded.fileName
+          },next);
+          if (next.r2Enabled && (next.r2AccountId || next.r2Endpoint) && next.r2Bucket &&
+              next.r2AccessKeyId && next.r2SecretAccessKey && next.r2PublicBaseUrl) {
+            try {
+              const r2=await uploadToR2(downloaded.path,{
+                fileName:downloaded.fileName,
+                sha256:downloaded.sha256,
+                size:downloaded.size,
+                config:next
+              });
+              next=normalizeClientRelease({ r2PublicUrl:r2.publicUrl },next);
+            } catch (err) {
+              console.error('Auto upload release to R2 failed:',String(err?.message || err).slice(0,200));
+            }
+          }
+        } catch (err) {
+          console.error('Auto mirror release asset failed:',String(err?.message || err).slice(0,200));
+        }
+      }
       await saveClientRelease(next);
       return next;
     } catch (err) {
@@ -846,7 +886,13 @@ export async function startServer(options={}) {
       loadClientRelease().catch(()=>normalizeClientRelease())
     ]);
     const binPath=resolveDesktopBinary(release);
-    const cdnUrl=release.r2PublicUrl || release.windowsUrl || '';
+    const rawCdnUrl=release.r2PublicUrl || release.windowsUrl || '';
+    let cdnHost='';
+    if (rawCdnUrl) {
+      try { cdnHost=new URL(rawCdnUrl).host.toLowerCase(); } catch {}
+    }
+    const cdnIsGithub=Boolean(cdnHost && (cdnHost==='github.com' || cdnHost.endsWith('.github.com') || cdnHost==='objects.githubusercontent.com'));
+    const cdnUrl=cdnIsGithub ? '' : rawCdnUrl;
     const useCf=Boolean(cdnUrl) && (release.distributionMode==='cloudflare' || !binPath);
     const downloads={
       windows:{
@@ -1021,6 +1067,18 @@ export async function startServer(options={}) {
     if (countries.length>32 || countries.some(v=>!/^[A-Z]{2}$/.test(v))) {
       throw new HttpError(422,'目录筛选无效');
     }
+    const {rows:[meta]}=await db.query(`SELECT s.id,s.owner_id,s.version,s.is_private
+      FROM sources s JOIN accounts a ON a.id=s.owner_id
+      WHERE s.id=$1 AND (s.enabled OR ($2::bigint IS NOT NULL AND s.owner_id=$2)) AND a.enabled
+        AND (NOT s.is_private OR ($2::bigint IS NOT NULL AND (s.owner_id=$2 OR EXISTS(
+          SELECT 1 FROM source_shares sh WHERE sh.source_id=s.id AND sh.account_id=$2))))`,[id,viewerId]);
+    if (!meta) throw new HttpError(404,'来源已下架或不存在');
+    if (meta.version!==version) throw new HttpError(409,'来源已更新，请重新打开详情');
+    const scope=meta.owner_id===viewerId ? 'owner' : (meta.is_private ? 'priv' : 'pub');
+    const epoch=await get('catalog-revision') || '0';
+    const cacheKey=key('src-details',epoch,id,version,page,countries.join(',') || 'all',scope);
+    const cached=await cache.get(cacheKey).catch(()=>null);
+    if (cached) return JSON.parse(cached);
     const start=page*detailPageSize+1;
     const end=start+detailPageSize-1;
     const {rows:[source]}=await db.query(`WITH scoped AS (
@@ -1081,10 +1139,12 @@ export async function startServer(options={}) {
     const [{rows:regions},{rows:observations},{rows:latestRows},{rows:[providerRetest]}]=await Promise.all([reports,metrics,latest,retest]);
     const {nodes:retestedNodes,...retestSummary}=providerRetest ?? {};
     const usersByNode=new Map(observations.map(item=>[item.id,item]));
-    return {...card,filteredNodeCount:filtered_node_count ?? card.node_count,regions,latestReport:latestRows[0] ?? null,providerRetest:providerRetest ? retestSummary : null,sampleLimit:detailReporterLimit,nodes:safeNodes.map(nodeId=>({
+    const payload={...card,filteredNodeCount:filtered_node_count ?? card.node_count,regions,latestReport:latestRows[0] ?? null,providerRetest:providerRetest ? retestSummary : null,sampleLimit:detailReporterLimit,nodes:safeNodes.map(nodeId=>({
       id:nodeId,provider:provider_nodes?.[nodeId] ?? null,providerRetest:retestedNodes?.[nodeId] ?? null,
       usage:usersByNode.get(nodeId) ?? null,exitRegion:exit_regions?.[nodeId] ?? null
     }))};
+    await cache.set(cacheKey,JSON.stringify(payload),{EX:15}).catch(()=>{});
+    return payload;
   }
 
   async function refreshSource(source, user, { force=false, background=false }={}) {
@@ -1379,11 +1439,24 @@ export async function startServer(options={}) {
       const countryRaw=(url.searchParams.get('country') || '').trim().toUpperCase();
       const country=/^[A-Z]{2}$/.test(countryRaw) ? countryRaw : '';
       const epoch=await get('catalog-revision') || '0';
-      const cacheKey=key('public-sources',epoch,page,pageSize,country || 'all',hash(searchQ).toString('hex').slice(0,12));
+      const cacheKey=key('public-sources-v2',epoch,page,pageSize,country || 'all',hash(searchQ).toString('hex').slice(0,12));
       const cached=await cache.get(cacheKey).catch(()=>null);
       if (cached) return send(res,200,JSON.parse(cached));
 
-      const where=['s.enabled','NOT s.is_private','s.takedown_at IS NULL','a.enabled'];
+      const where=[
+        's.enabled',
+        'NOT s.is_private',
+        's.takedown_at IS NULL',
+        'a.enabled',
+        `(s.max_users IS NULL OR (
+          SELECT count(DISTINCT sub.owner_id)::int FROM subscriptions sub
+          WHERE sub.source_ids @> ARRAY[s.id] AND sub.owner_id <> s.owner_id
+        ) < s.max_users)`
+      ];
+      const availabilityScoreSql=`CASE
+        WHEN s.rank_version=s.version AND s.rank_tested_at>now()-interval '${testWindow} days' THEN s.rank_score
+        WHEN s.provider_version=s.version AND s.provider_total>0 THEN (7500::bigint*s.provider_passed/s.provider_total)::int
+        ELSE 0 END`;
       const params=[];
       const add=v=>{ params.push(v); return `$${params.length}`; };
       if (country) {
@@ -1413,7 +1486,7 @@ export async function startServer(options={}) {
             FROM usage_reports q WHERE q.source_id=s.id AND q.account_id<>s.owner_id AND q.source_version=s.version AND q.tested_at>now()-interval '${testWindow} days'
           ) r ON true
           WHERE ${whereSql}
-          ORDER BY s.rank_score DESC NULLS LAST,s.updated_at DESC,s.id DESC
+          ORDER BY (${availabilityScoreSql}) DESC,s.updated_at DESC,s.id DESC
           LIMIT ${limitP} OFFSET ${offsetP}`,params)
       ]);
       const items=rows.map(({ownerId,avatar,avatar_version,providerVersion,version,...row})=>({
@@ -1435,6 +1508,10 @@ export async function startServer(options={}) {
       const searchQ=(url.searchParams.get('q') || '').trim().toLowerCase().slice(0,80);
       const countryRaw=(url.searchParams.get('country') || '').trim().toUpperCase();
       const country=/^[A-Z]{2}$/.test(countryRaw) ? countryRaw : '';
+      const epoch=await get('catalog-revision') || '0';
+      const cacheKey=key('pub-src-nodes',epoch,sourceId,page,pageSize,country || 'all',hash(searchQ).toString('hex').slice(0,12));
+      const cached=await cache.get(cacheKey).catch(()=>null);
+      if (cached) return send(res,200,JSON.parse(cached));
 
       const [{rows:[src]},{rows:reports}]=await Promise.all([
         db.query(`SELECT s.id,s.title,s.kind,s.version,s.node_count AS "nodeCount",
@@ -1495,7 +1572,7 @@ export async function startServer(options={}) {
           userPassRate:uInfo?.samples ? Math.round((uInfo.passed/uInfo.samples)*100) : null
         };
       });
-      return send(res,200,{
+      const payload={
         source:{
           id:src.id,
           title:src.title,
@@ -1516,7 +1593,9 @@ export async function startServer(options={}) {
         totalNodes,
         page,
         pageSize
-      });
+      };
+      await cache.set(cacheKey,JSON.stringify(payload),{EX:30}).catch(()=>{});
+      return send(res,200,payload);
     }
     if (path==='/api/auth/options' && method==='GET') {
       const [site,smtp,providers]=await Promise.all([loadSiteSettings(),loadSmtpConfig(),handleOAuth.getRuntime().then(r=>Object.keys(r).filter(k=>r[k]?.enabled && r[k]?.id && r[k]?.secret))]);
@@ -2007,17 +2086,24 @@ export async function startServer(options={}) {
         return send(res,200,{...results,country:ticket.country});
       }
     }
-    if (path==='/api/source-options' && method==='GET') return send(res,200,{defaultFilterKeywords});
+    if (path==='/api/source-options' && method==='GET') return send(res,200,{defaultFilterKeywords},{'Cache-Control':'public, max-age=300'});
     if (path==='/api/providers' && method==='GET') {
       const search=url.searchParams.get('q')?.trim() ?? '';
       if (search.length>80) throw new HttpError(422,'搜索词太长');
+      const favOnly=url.searchParams.get('favorites')==='1';
+      const epoch=await get('catalog-revision') || '0';
+      const cacheKey=key('providers',epoch,user.id,favOnly ? '1' : '0',hash(search).toString('hex').slice(0,12));
+      const cached=await cache.get(cacheKey).catch(()=>null);
+      if (cached) return send(res,200,JSON.parse(cached));
       const {rows}=await db.query(`SELECT a.id,a.display_name,(fav.provider_id IS NOT NULL) AS favorite
         FROM accounts a LEFT JOIN provider_favorites fav ON fav.provider_id=a.id AND fav.owner_id=$1
         WHERE a.enabled AND strpos(lower(a.display_name),lower($2))>0
           AND (fav.provider_id IS NOT NULL OR EXISTS(SELECT 1 FROM sources s WHERE s.owner_id=a.id AND s.enabled AND NOT s.is_private))
           AND ($3::boolean=false OR fav.provider_id IS NOT NULL)
-        ORDER BY favorite DESC,lower(a.display_name),a.id LIMIT 100`,[user.id,search,url.searchParams.get('favorites')==='1']);
-      return send(res,200,{items:rows});
+        ORDER BY favorite DESC,lower(a.display_name),a.id LIMIT 100`,[user.id,search,favOnly]);
+      const payload={items:rows};
+      await cache.set(cacheKey,JSON.stringify(payload),{EX:30}).catch(()=>{});
+      return send(res,200,payload);
     }
     const favoriteMatch=path.match(/^\/api\/providers\/([1-9]\d{0,17})\/favorite$/);
     if (favoriteMatch && ['PUT','DELETE'].includes(method)) {
@@ -2034,6 +2120,20 @@ export async function startServer(options={}) {
     const ruleMatch=path.match(/^\/api\/rule-profiles(?:\/(0|[1-9]\d{0,17}))?$/);
     if (ruleMatch) {
       const id=ruleMatch[1];
+      if (method==='GET' && id==='0') {
+        const headers={'Content-Type':'application/json','Cache-Control':'public, max-age=300','ETag':officialProfileEtag,'Vary':'Accept-Encoding'};
+        if (req.headers['if-none-match']===officialProfileEtag) {
+          res.writeHead(304,headers);
+          return res.end();
+        }
+        if (acceptsGzip(req)) {
+          if (!officialProfileGzip) officialProfileGzip=await zip(officialProfileJson);
+          res.writeHead(200,{...headers,'Content-Encoding':'gzip','Content-Length':officialProfileGzip.length});
+          return res.end(officialProfileGzip);
+        }
+        res.writeHead(200,{...headers,'Content-Length':officialProfileJson.length});
+        return res.end(officialProfileJson);
+      }
       if (method==='GET' && id) return send(res,200,await loadProfile(id,user.id));
       if (method==='GET') {
         const {rows}=await db.query(`SELECT id,settings->>'name' AS name,updated_at AS "updatedAt"
