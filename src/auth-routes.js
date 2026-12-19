@@ -300,6 +300,7 @@ export function createAuthHandlers({ db, throttle, bodyOf, send, ipKey, loadSmtp
       if (!['github', 'linuxdo'].includes(provider)) {
         throw new HttpError(404, '未知的第三方平台');
       }
+      const siteSettings = await loadSiteSettings();
       const client = await db.connect();
       let updatedAccount;
       try {
@@ -320,8 +321,13 @@ export function createAuthHandlers({ db, throttle, bodyOf, send, ipKey, loadSmtp
         const remainingOAuth = currentProviders.filter(p => p !== provider);
         const hasPassword = Boolean(acc.password_hash && !acc.password_hash.startsWith('!'));
         const hasVerifiedEmail = Boolean(acc.email && acc.email_verified_at);
-        if (!hasPassword && !hasVerifiedEmail && remainingOAuth.length === 0) {
-          throw new HttpError(409, '请先设置登录密码或绑定并验证邮箱，再解绑最后一个第三方登录');
+        if (remainingOAuth.length === 0) {
+          if (siteSettings.requireEmail && !hasVerifiedEmail) {
+            throw new HttpError(409, '请先绑定并验证邮箱，再解绑最后一个第三方登录');
+          }
+          if (!hasPassword && !hasVerifiedEmail) {
+            throw new HttpError(409, '请先设置登录密码或绑定并验证邮箱，再解绑最后一个第三方登录');
+          }
         }
         await client.query('DELETE FROM account_identities WHERE account_id=$1 AND provider=$2', [user.id, provider]);
         updatedAccount = await loadAccountPayload(client, user.id);

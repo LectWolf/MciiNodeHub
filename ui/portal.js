@@ -143,36 +143,73 @@
     return wrap;
   }
 
+  const tooltip = document.createElement('div');
+  tooltip.className = 'portal-tooltip';
+  tooltip.setAttribute('role', 'tooltip');
+  tooltip.hidden = true;
+  document.body.append(tooltip);
+  let activeTipTarget = null;
+  function hideTip() {
+    activeTipTarget = null;
+    tooltip.hidden = true;
+  }
+  function showTip(target) {
+    const text = target?.dataset?.tip;
+    if (!text) { hideTip(); return; }
+    activeTipTarget = target;
+    tooltip.textContent = text;
+    tooltip.hidden = false;
+    const rect = target.getBoundingClientRect();
+    const tw = tooltip.offsetWidth;
+    const th = tooltip.offsetHeight;
+    let left = rect.left + rect.width / 2 - tw / 2;
+    left = Math.max(8, Math.min(window.innerWidth - tw - 8, left));
+    let top = rect.top - th - 8;
+    if (top < 8) top = Math.min(window.innerHeight - th - 8, rect.bottom + 8);
+    tooltip.style.left = `${Math.round(left)}px`;
+    tooltip.style.top = `${Math.round(top)}px`;
+  }
+  document.addEventListener('pointerover', ev => {
+    const target = ev.target?.closest?.('[data-tip]');
+    if (target) showTip(target);
+    else if (activeTipTarget) hideTip();
+  });
+  document.addEventListener('pointerout', ev => {
+    if (!activeTipTarget) return;
+    if (ev.target?.closest?.('[data-tip]') === activeTipTarget && !activeTipTarget.contains(ev.relatedTarget)) {
+      hideTip();
+    }
+  });
+  document.addEventListener('focusin', ev => {
+    const target = ev.target?.closest?.('[data-tip]');
+    if (target) showTip(target);
+  });
+  document.addEventListener('focusout', hideTip);
+  document.addEventListener('pointerdown', hideTip);
+  window.addEventListener('scroll', hideTip, true);
+
   function renderPager(el, total, page, pageSize, onChange) {
     const pages = Math.max(1, Math.ceil(total / pageSize));
     el.replaceChildren();
     if (total === 0) return;
     const info = document.createElement('span');
     info.textContent = `共 ${total} 条 · 第 ${page} / ${pages} 页`;
-    const btns = document.createElement('div');
-    btns.className = 'pager-btns';
-    const add = (label, target, disabled, active = false) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = `page-btn${active ? ' is-active' : ''}`;
-      b.textContent = label;
-      b.disabled = disabled;
-      b.onclick = () => onChange(target);
-      btns.append(b);
-    };
-    add('‹', page - 1, page <= 1);
-    const nums = new Set([1, pages]);
-    for (let i = Math.max(1, page - 2); i <= Math.min(pages, page + 2); i++) nums.add(i);
-    const sorted = [...nums].sort((a, b) => a - b);
-    sorted.forEach((n, idx) => {
-      if (idx > 0 && n - sorted[idx - 1] > 1) {
-        const jump = sorted[idx - 1] < page ? Math.max(1, page - 5) : Math.min(pages, page + 5);
-        add('…', jump, false);
-      }
-      add(String(n), n, false, n === page);
-    });
-    add('›', page + 1, page >= pages);
-    el.append(info, btns);
+    el.append(info);
+    if (pages <= 1) return;
+    const navHost = document.createElement('div');
+    navHost.className = 'portal-pager-nav';
+    if (window.mciiPagination?.renderPagination) {
+      window.mciiPagination.renderPagination(navHost, {
+        current: page,
+        total: pages,
+        onPageChange: target => {
+          hideTip();
+          onChange(target);
+        },
+        ariaLabel: '公开列表分页'
+      });
+    }
+    el.append(navHost);
   }
 
   function renderFilterCountries(container, countries, selected, onPick) {
@@ -277,7 +314,8 @@
         }
         promoLabelEl.textContent = promo.label;
         const tip = promo.sublabel || promo.label;
-        promoEl.title = tip;
+        promoEl.removeAttribute('title');
+        promoEl.dataset.tip = tip;
         promoEl.setAttribute('aria-label', tip);
         promoEl.hidden = false;
         heroCard?.classList.add('has-corner-promo');
@@ -350,13 +388,25 @@
           const metrics = document.createElement('div');
           metrics.className = 'pub-metrics';
           const repTotal = (s.passed || 0) + (s.failed || 0);
+          const repPct = s.reporters > 0 && repTotal > 0 ? Math.round((s.passed / repTotal) * 100) : null;
+          const estUsable = repPct !== null && s.nodeCount > 0
+            ? Math.min(s.nodeCount, Math.round((s.nodeCount * s.passed) / repTotal))
+            : null;
+          const repTip = repPct !== null
+            ? `近 7 天 ${s.reporters} 人实测 · 累计 ${s.passed}/${repTotal} 节点次通过${estUsable !== null ? `（约 ${estUsable}/${s.nodeCount} 节点可用）` : ''}`
+            : '近 7 天暂无其他用户实测回报';
           [
-            [String(s.nodeCount ?? 0), '节点总数'],
-            [s.providerTotal ? `${s.providerPassed}/${s.providerTotal}` : '待测', '提供者自测'],
-            [s.reporters > 0 ? `${s.passed}/${repTotal}` : '—', s.reporters > 0 ? `近7日 ${s.reporters}人` : '近7日回报']
-          ].forEach(([val, lbl]) => {
+            [String(s.nodeCount ?? 0), '节点总数', ''],
+            [s.providerTotal ? `${s.providerPassed}/${s.providerTotal}` : '待测', '提供者自测', ''],
+            [repPct !== null ? `${repPct}%` : '—', s.reporters > 0 ? `近7日 ${s.reporters}人` : '近7日回报', repTip]
+          ].forEach(([val, lbl, tip]) => {
             const box = document.createElement('div');
             box.className = 'pub-metric';
+            if (tip) {
+              box.dataset.tip = tip;
+              box.tabIndex = 0;
+              box.setAttribute('aria-label', `${lbl}：${val}，${tip}`);
+            }
             const st = document.createElement('strong');
             st.textContent = val;
             const sp = document.createElement('span');
@@ -439,13 +489,26 @@
 
       const statsRow = $('portal-modal-stats');
       statsRow.replaceChildren();
+      const mTotal = (s.reportPassed || 0) + (s.reportFailed || 0);
+      const mPct = s.reporters > 0 && mTotal > 0 ? Math.round((s.reportPassed / mTotal) * 100) : null;
+      const mEstUsable = mPct !== null && s.nodeCount > 0
+        ? Math.min(s.nodeCount, Math.round((s.nodeCount * s.reportPassed) / mTotal))
+        : null;
+      const mTip = mPct !== null
+        ? `近 7 天 ${s.reporters} 人实测 · 累计 ${s.reportPassed}/${mTotal} 节点次通过${mEstUsable !== null ? `（约 ${mEstUsable}/${s.nodeCount} 节点可用）` : ''}`
+        : '近 7 天暂无其他用户实测回报';
       [
-        ['节点总数', String(s.nodeCount ?? 0)],
-        ['提供者自测', s.providerTotal ? `${s.providerPassed}/${s.providerTotal}` : '待测'],
-        ['近 7 日回报', s.reporters > 0 ? `${s.reporters} 人 (${s.reportPassed}/${s.reportPassed + s.reportFailed})` : '暂无']
-      ].forEach(([k, v]) => {
+        ['节点总数', String(s.nodeCount ?? 0), ''],
+        ['提供者自测', s.providerTotal ? `${s.providerPassed}/${s.providerTotal}` : '待测', ''],
+        ['近 7 日回报', mPct !== null ? `${s.reporters} 人 · ${mPct}%` : '暂无', mTip]
+      ].forEach(([k, v, tip]) => {
         const pill = document.createElement('span');
         pill.className = 'modal-stat-pill';
+        if (tip) {
+          pill.dataset.tip = tip;
+          pill.tabIndex = 0;
+          pill.setAttribute('aria-label', `${k}：${v}，${tip}`);
+        }
         pill.append(document.createTextNode(`${k} `), Object.assign(document.createElement('strong'), { textContent: v }));
         statsRow.append(pill);
       });

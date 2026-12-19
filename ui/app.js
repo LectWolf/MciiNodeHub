@@ -1948,13 +1948,26 @@ function drawCards() {
     head.append(detail);
 
     const stats = element('div', null, 'stats');
-    for (const [value, label] of [
-      [item.node_count, '节点总数'],
-      [item.provider_version === item.version ? `${item.provider_passed}/${item.provider_total}` : '待测', '提供者自测'],
-      [item.reporters ? `${item.passed}/${item.passed + item.failed}` : '暂无', '近期可用']
+    const repTotal = (item.passed || 0) + (item.failed || 0);
+    const repPct = item.reporters && repTotal > 0 ? Math.round((item.passed / repTotal) * 100) : null;
+    const estUsable = repPct !== null && item.node_count > 0
+      ? Math.min(item.node_count, Math.round((item.node_count * item.passed) / repTotal))
+      : null;
+    const recentTip = repPct !== null
+      ? `近 7 天 ${item.reporters} 位用户实测 · 累计 ${item.passed}/${repTotal} 节点次通过${estUsable !== null ? `（约 ${estUsable}/${item.node_count} 节点可用）` : ''}`
+      : '近 7 天暂无其他用户实测回报';
+    for (const [value, label, tip] of [
+      [item.node_count, '节点总数', null],
+      [item.provider_version === item.version ? `${item.provider_passed}/${item.provider_total}` : '待测', '提供者自测', null],
+      [repPct !== null ? `${repPct}%` : '暂无', '近期可用', recentTip]
     ]) {
       const box = element('div');
       box.append(element('b', value), element('span', label));
+      if (tip) {
+        box.dataset.tip = tip;
+        box.tabIndex = 0;
+        box.setAttribute('aria-label', `${label}：${value}，${tip}`);
+      }
       stats.append(box);
     }
 
@@ -2232,11 +2245,19 @@ function drawDetailsHeader() {
   const reporterCount = snapshot.regions.reduce((total, region) => total + region.reporters, 0);
   const uPassed = snapshot.regions.reduce((total, region) => total + region.passed, 0);
   const uTotal = snapshot.regions.reduce((total, region) => total + region.passed + region.failed, 0);
+  const uPct = reporterCount && uTotal > 0 ? Math.round((uPassed / uTotal) * 100) : null;
+  const uEstUsable = uPct !== null && snapshot.node_count > 0
+    ? Math.min(snapshot.node_count, Math.round((snapshot.node_count * uPassed) / uTotal))
+    : null;
   const latest = snapshot.latestReport || null;
   const uPill = element('span', null, `summary-pill ${reporterCount && uPassed ? 'is-good' : ''}`);
+  uPill.dataset.tip = uPct !== null
+    ? `近 7 天 ${reporterCount} 位用户实测 · 累计 ${uPassed}/${uTotal} 节点次通过${uEstUsable !== null ? `（约 ${uEstUsable}/${snapshot.node_count} 节点可用）` : ''}`
+    : '近 7 天暂无其他用户实测回报';
+  uPill.tabIndex = 0;
   uPill.append(
     element('span', '用户实测'),
-    element('strong', reporterCount ? `${reporterCount} 人 · ${uPassed}/${uTotal}` : '暂无其他用户样本'),
+    element('strong', uPct !== null ? `${reporterCount} 人 · ${uPct}%` : '暂无其他用户样本'),
     element('span', latest ? `最近 ${latest.passed}/${latest.passed + latest.failed}${latest.avgDelay != null ? ' · ' + latest.avgDelay + ' ms' : ''}` : '近 7 天', 'muted')
   );
   pills.append(uPill);
@@ -8111,35 +8132,44 @@ function setAuthMode(modeOrBool) {
   const isRegister = mode === 'register';
   const isEmailLogin = mode === 'emailLogin';
   const isReset = mode === 'reset';
+  const directRegisterBlocked = isRegister && Boolean(opts.requireEmail) && !opts.emailEnabled;
+
+  const registerCaption = directRegisterBlocked
+    ? '当前仅支持通过第三方账号注册登录，请使用下方 GitHub / LINUX DO 授权进入。'
+    : opts.requireEmail
+      ? '需完成邮箱验证码校验后注册，也可直接使用下方第三方账号登录。'
+      : '创建账号后即可发布来源和组合订阅。';
 
   const headings = {
     login: ['欢迎回来', '登录后即可浏览节点、测速并组合你的订阅。', '登录'],
     emailLogin: ['邮箱快捷登录', '通过已绑定邮箱接收 6 位验证码登录。', '验证并登录'],
-    register: ['创建账号', '创建账号后即可发布来源和组合订阅。', '注册'],
+    register: ['创建账号', registerCaption, '注册'],
     reset: ['找回密码', '通过已绑定邮箱验证码重设新的登录密码。', '重置密码']
   };
   const [h, cap, btnLabel] = headings[mode] || headings.login;
   $('auth-heading').textContent = h;
   $('auth-caption').textContent = cap;
   $('auth-submit').textContent = btnLabel;
+  $('auth-submit').hidden = directRegisterBlocked;
 
   $('auth-mode-tabs').hidden = !(opts.emailEnabled && (isLogin || isEmailLogin));
   for (const tabBtn of $('auth-mode-tabs').querySelectorAll('[data-auth-mode]')) {
     tabBtn.classList.toggle('is-active', tabBtn.dataset.authMode === mode);
   }
 
-  const showUsername = isLogin || isRegister;
-  const showEmail = isEmailLogin || isReset || (isRegister && (opts.emailEnabled || opts.requireEmail));
-  const showCode = isEmailLogin || isReset || (isRegister && opts.emailEnabled);
-  const showPassword = isLogin || isRegister || isReset;
+  const showUsername = isLogin || (isRegister && !directRegisterBlocked);
+  const showDisplay = isRegister && !directRegisterBlocked;
+  const showEmail = isEmailLogin || isReset || (isRegister && !directRegisterBlocked && (opts.emailEnabled || opts.requireEmail));
+  const showCode = isEmailLogin || isReset || (isRegister && !directRegisterBlocked && opts.emailEnabled);
+  const showPassword = isLogin || (isRegister && !directRegisterBlocked) || isReset;
 
   $('username-field').hidden = !showUsername;
   form.elements.username.required = showUsername;
-  $('display-field').hidden = !isRegister;
+  $('display-field').hidden = !showDisplay;
   $('email-field').hidden = !showEmail;
-  form.elements.email.required = isEmailLogin || isReset || (isRegister && Boolean(opts.requireEmail));
+  form.elements.email.required = isEmailLogin || isReset || (isRegister && !directRegisterBlocked && Boolean(opts.requireEmail));
   $('email-code-field').hidden = !showCode;
-  form.elements.code.required = isEmailLogin || isReset || (isRegister && Boolean(opts.requireEmail));
+  form.elements.code.required = isEmailLogin || isReset || (isRegister && !directRegisterBlocked && Boolean(opts.requireEmail));
   $('password-field').hidden = !showPassword;
   $('password-field-label').textContent = isReset ? '新密码' : '密码';
   form.elements.password.required = showPassword;

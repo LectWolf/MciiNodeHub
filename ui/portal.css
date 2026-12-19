@@ -698,33 +698,64 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
   background: var(--surface);
 }
 
-/* Pagination */
+/* Pagination (shared mciiPagination + hover icon swap) */
 .portal-pager {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-wrap: wrap;
   margin-top: 14px;
   font-size: 12px;
   color: var(--muted);
-  flex-wrap: wrap;
 }
-.pager-btns { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-.page-btn {
-  min-width: 30px;
-  height: 30px;
-  padding: 0 8px;
+.portal-pager-nav { display: inline-flex; align-items: center; }
+.pager { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.pager-btn {
+  min-width: 32px;
+  height: 32px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  transition: border-color 0.12s ease, background-color 0.12s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
-.page-btn:hover:not(:disabled) { border-color: var(--accent); }
-.page-btn.is-active { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
-.page-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.pager-btn:hover:not(:disabled) { background: var(--surface-alt); color: var(--ink); }
+.pager-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.pager-arrow { border-color: var(--line); background: var(--surface); color: var(--ink); }
+.pager-arrow:hover:not(:disabled) { border-color: var(--line-strong); background: var(--surface-alt); }
+.pager-page.is-current { border-color: var(--accent); background: var(--tint); color: var(--accent); font-weight: 700; }
+.pager-jump { color: var(--muted); }
+.pager-jump .jump-dots, .pager-jump .jump-arrows { display: inline-flex; align-items: center; justify-content: center; line-height: 0; }
+.pager-jump .jump-arrows { display: none; }
+.pager-jump:hover:not(:disabled), .pager-jump:focus-visible:not(:disabled) { background: var(--tint); color: var(--accent); }
+.pager-jump:hover:not(:disabled) .jump-dots, .pager-jump:focus-visible:not(:disabled) .jump-dots { display: none; }
+.pager-jump:hover:not(:disabled) .jump-arrows, .pager-jump:focus-visible:not(:disabled) .jump-arrows { display: inline-flex; }
+
+/* Custom self-drawn floating tooltip */
+.portal-tooltip {
+  position: fixed;
+  z-index: 220;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: light-dark(#111827, #1f222a);
+  color: #f8fafc;
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32);
+  pointer-events: none;
+  white-space: normal;
+}
+.portal-tooltip[hidden] { display: none !important; }
 
 /* Downloads */
 .portal-trust-banner {

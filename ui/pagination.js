@@ -91,7 +91,7 @@
         btn.className = 'pager-btn pager-jump';
         btn.disabled = Boolean(busy);
         btn.setAttribute('aria-label', `${item.label}（跳转到第 ${item.page} 页）`);
-        btn.dataset.tip = item.label;
+        btn.dataset.tip = `${item.label}（第 ${item.page} 页）`;
         btn.dataset.page = String(item.page);
 
         const dots = document.createElement('span');

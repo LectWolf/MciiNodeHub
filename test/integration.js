@@ -436,7 +436,44 @@ test('encrypted storage, email verification/reset, OAuth unbind, sub v2ray/rotat
   const rawSetting=await app.db.query("SELECT value FROM app_settings WHERE key='smtp_settings'");
   assert.match(rawSetting.rows[0].value.password,/^enc1:/);
 
-  // 2. 邮箱验证码注册 -> 验证码登录 -> 找回密码 -> 修改密码踢掉旧会话
+  // 2. 邮箱验证码注册（强制邮箱验证 + 防降级 + 防解绑最后一个 OAuth）-> 验证码登录 -> 找回密码 -> 修改密码踢掉旧会话
+  const regNoEmail=await api('/api/auth/register',{method:'POST',body:{username:'no_email_user',displayName:'无邮箱',password:'password-initial-1'}});
+  assert.equal(regNoEmail.status,422);
+  const regNoCode=await api('/api/auth/register',{method:'POST',body:{username:'no_code_user',displayName:'无验证码',email:'no_code@example.com',password:'password-initial-1'}});
+  assert.ok([400,422].includes(regNoCode.status),`expected 400/422 got ${regNoCode.status}`);
+  const regBadCode=await api('/api/auth/register',{method:'POST',body:{username:'bad_code_user',displayName:'错验证码',email:'no_code@example.com',code:'000000',password:'password-initial-1'}});
+  assert.ok([400,422].includes(regBadCode.status),`expected 400/422 got ${regBadCode.status}`);
+
+  // 临时关闭 SMTP 但保持 requireEmail=true：禁止静默降级为免邮箱注册
+  assert.equal((await api('/api/admin/settings',{method:'PUT',token:adminToken,body:{smtp:{enabled:false}}})).status,200);
+  const optsBlocked=await api('/api/auth/options');
+  assert.equal(optsBlocked.status,200);
+  assert.equal(optsBlocked.data.requireEmail,true);
+  assert.equal(optsBlocked.data.emailEnabled,false);
+  assert.equal(optsBlocked.data.directRegisterAllowed,false);
+  const regSmtpDown=await api('/api/auth/register',{method:'POST',body:{username:'bypass_user',displayName:'绕过',password:'password-initial-1'}});
+  assert.equal(regSmtpDown.status,403);
+  const regSmtpDownWithEmail=await api('/api/auth/register',{method:'POST',body:{username:'bypass_user2',displayName:'绕过2',email:'bypass@example.com',password:'password-initial-1'}});
+  assert.equal(regSmtpDownWithEmail.status,403);
+  assert.equal((await api('/api/admin/settings',{method:'PUT',token:adminToken,body:{smtp:{enabled:true}}})).status,200);
+
+  // OAuth 用户即使设置了密码，在 requireEmail=true 且未绑定已验证邮箱时也不能解绑最后一个第三方登录
+  const oauthPwdBytes=createHash('sha256').update('oauth-pwd-123').digest().toString('base64').replace(/=+$/,'');
+  const oauthHash=await bcrypt.hash(oauthPwdBytes,10);
+  const {rows:[oauthOnlyUser]}=await app.db.query(
+    `INSERT INTO accounts(username,display_name,password_hash) VALUES('gh_guard_test','OAuthGuard',$1) RETURNING id`,
+    [oauthHash]
+  );
+  await app.db.query(
+    `INSERT INTO account_identities(provider,subject,account_id) VALUES('github','gh-guard-subj-1',$1)`,
+    [oauthOnlyUser.id]
+  );
+  const oauthGuardLogin=await api('/api/auth/login',{method:'POST',body:{username:'gh_guard_test',password:'oauth-pwd-123'}});
+  assert.equal(oauthGuardLogin.status,200);
+  const unbindBlocked=await api('/api/me/identities/github',{method:'DELETE',token:oauthGuardLogin.data.token});
+  assert.equal(unbindBlocked.status,409);
+  assert.match(unbindBlocked.data.error,/绑定并验证邮箱/);
+
   const regCodeRes=await api('/api/auth/email/code',{method:'POST',body:{email:'alice@example.com',purpose:'register'}});
   assert.equal(regCodeRes.status,200);
   const regCode=sentEmails.at(-1).subject.match(/\d{6}/)[0];
@@ -483,8 +520,12 @@ test('encrypted storage, email verification/reset, OAuth unbind, sub v2ray/rotat
   const blockedUnbind=await api('/api/me/identities/github',{method:'DELETE',token:rawSessToken});
   assert.equal(blockedUnbind.status,409);
 
-  // 设置密码后即可解绑最后一个 OAuth
+  // 在 requireEmail=true 下，仅设置密码（未绑定已验证邮箱）仍不能解绑最后一个 OAuth；绑定并验证邮箱后即可解绑
   assert.equal((await api('/api/me/password',{method:'PUT',token:rawSessToken,body:{newPassword:'new-pass-for-oauth'}})).status,200);
+  const stillBlockedUnbind=await api('/api/me/identities/github',{method:'DELETE',token:rawSessToken});
+  assert.equal(stillBlockedUnbind.status,409);
+  assert.match(stillBlockedUnbind.data.error,/绑定并验证邮箱/);
+  await app.db.query("UPDATE accounts SET email='gh_only@example.com', email_verified_at=now() WHERE id=$1",[oauthOnlyId]);
   const okUnbind=await api('/api/me/identities/github',{method:'DELETE',token:rawSessToken});
   assert.equal(okUnbind.status,200);
   assert.deepEqual(okUnbind.data.identities,[]);

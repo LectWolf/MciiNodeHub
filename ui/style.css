@@ -2462,10 +2462,11 @@ button.danger-soft:hover:not(:disabled) {
 .auth-mode-tabs { width:100%; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
 .auth-mode-tabs button { justify-content:center; }
 .auth-code-field label { display:grid; gap:5px; }
-.auth-code-row { display:flex; gap:8px; align-items:center; }
-.auth-code-row input { flex:1; min-width:0; }
-.auth-code-row button { flex:none; white-space:nowrap; }
+.auth-code-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; align-items:stretch; }
+.auth-code-row input { width:100%; min-width:0; }
+.login-form .auth-code-row button, .auth-code-row button { width:auto; flex:none; white-space:nowrap; padding:0 14px; min-height:40px; }
 .auth-links-row { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+.login-form .auth-links-row button { width:auto; }
 
 .settings-email-verify-row {
   display:flex;
@@ -2615,8 +2616,9 @@ button.is-confirming, .danger-soft.is-confirming {
 .share-user-names strong { font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .share-user-names span { font-size:12px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .oauth-setup-body { display:grid; gap:12px; }
-.oauth-setup-code-row { display:flex; gap:8px; align-items:center; }
-.oauth-setup-code-row input { flex:1; min-width:0; }
+.oauth-setup-code-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; align-items:stretch; }
+.oauth-setup-code-row input { width:100%; min-width:0; }
+.oauth-setup-code-row button { width:auto; flex:none; white-space:nowrap; padding:0 14px; }
 .mine-share-btn { display:inline-flex; align-items:center; gap:4px; }
 .mine-share-btn .share-btn-count { font-size:11px; font-weight:600; color:var(--accent); }
 

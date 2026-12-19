@@ -41,6 +41,17 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          shared-key: "tauri-win-x64"
+          cache-all-crates: true
+          cache-on-failure: true
+
+      - name: Cache Tauri Windows bundler tools
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\tauri
+          key: tauri-tools-win-x64-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            tauri-tools-win-x64-
 
       - name: Resolve release version
         id: ver

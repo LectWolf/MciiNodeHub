@@ -56,6 +56,7 @@ const webFiles={
   '/icons.js':['icons.js','text/javascript; charset=utf-8'],
   '/flags.js':['flags.js','text/javascript; charset=utf-8'],
   '/qr.js':['qr.js','text/javascript; charset=utf-8'],
+  '/pagination.js':['pagination.js','text/javascript; charset=utf-8'],
   '/favicon.svg':['favicon.svg','image/svg+xml; charset=utf-8'],
   '/favicon.ico':['favicon.ico','image/x-icon'],
   '/assets/mcii-logo-mark.svg':['assets/mcii-logo-mark.svg','image/svg+xml; charset=utf-8'],
@@ -168,7 +169,7 @@ const recomputeSourceRank=`
       COALESCE(s.user_avg_delay, s.prov_avg_delay) AS avg_delay,
       s.avg_quality,
       CASE WHEN ua.w_total > 0 THEN (ua.w_passed + 0.75) / (ua.w_total + 1.0) ELSE NULL END AS u_rate,
-      (ua.reporters / (ua.reporters + 2.0)) AS confidence,
+      (ua.reporters / (ua.reporters + 0.6)) AS confidence,
       CASE WHEN s.provider_version=s.version AND s.provider_total>0 THEN
         (s.provider_passed::double precision / s.provider_total::double precision) *
         CASE
@@ -202,22 +203,24 @@ const recomputeSourceRank=`
   ),
   scored AS (
     SELECT id, version, node_count, provider_version, provider_passed, active_users, reporters, avg_delay, avg_quality,
+      u_rate, w_total, p_rate,
       CASE
         WHEN u_rate IS NOT NULL AND w_total > 0 AND p_rate IS NOT NULL THEN
-          ((0.70 * confidence) / (0.70 * confidence + 0.30)) * u_rate +
-          (1.0 - ((0.70 * confidence) / (0.70 * confidence + 0.30))) * p_rate
-        WHEN u_rate IS NOT NULL AND w_total > 0 THEN 0.85 * confidence * u_rate
-        WHEN p_rate IS NOT NULL THEN p_rate
+          ((0.85 * confidence) / (0.85 * confidence + 0.15)) * u_rate +
+          (1.0 - ((0.85 * confidence) / (0.85 * confidence + 0.15))) * p_rate
+        WHEN u_rate IS NOT NULL AND w_total > 0 THEN (0.75 + 0.25 * confidence) * u_rate
+        WHEN p_rate IS NOT NULL THEN 0.72 * p_rate
         ELSE 0.0
       END AS r_pass
     FROM combined
   ),
   factors AS (
     SELECT id, version, r_pass,
-      GREATEST(
-        CASE WHEN provider_version=version THEN provider_passed::double precision ELSE 0.0 END,
-        round(node_count::double precision * r_pass)
-      ) AS est_usable,
+      CASE
+        WHEN u_rate IS NOT NULL AND w_total > 0 THEN round(node_count::double precision * r_pass)
+        WHEN provider_version=version THEN LEAST(provider_passed::double precision, round(node_count::double precision * COALESCE(p_rate, 0.0)))
+        ELSE 0.0
+      END AS est_usable,
       CASE WHEN avg_delay IS NOT NULL THEN
         LEAST(1.0, GREATEST(0.10, 1.0 / (1.0 + GREATEST(0.0, avg_delay - 100.0) / 550.0)))
       ELSE 0.50 END AS s_latency,
@@ -802,6 +805,9 @@ export async function startServer(options={}) {
     if (settingsCache && Date.now()-settingsCacheAt<5000) return settingsCache;
     const {rows}=await db.query("SELECT key,value FROM app_settings WHERE key IN ('site_settings','smtp_settings','client_release')");
     const map=new Map(rows.map(r=>[r.key,r.value]));
+    const rawSmtp=map.get('smtp_settings') ? unsealAppSecrets(dataKey,map.get('smtp_settings')) : {};
+    const smtpNormalized=normalizeSmtpSettings({},rawSmtp);
+    const smtpReady=isSmtpReady(smtpNormalized);
     const rawSite=map.get('site_settings') || {};
     const site={
       siteTitle:typeof rawSite.siteTitle==='string' && rawSite.siteTitle.trim() ? rawSite.siteTitle.trim() : 'MCII 节点共享',
@@ -810,7 +816,7 @@ export async function startServer(options={}) {
       contactText:typeof rawSite.contactText==='string' ? rawSite.contactText.trim() : '',
       publicOrigin:normalizeOrigin(rawSite.publicOrigin) || '',
       registrationEnabled:rawSite.registrationEnabled!==false,
-      requireEmail:rawSite.requireEmail===true,
+      requireEmail:rawSite.requireEmail!==undefined ? rawSite.requireEmail===true : smtpReady,
       maintenanceEnabled:rawSite.maintenanceEnabled===true,
       maintenanceMessage:typeof rawSite.maintenanceMessage==='string' ? rawSite.maintenanceMessage : '',
       cornerPromoEnabled:rawSite.cornerPromoEnabled===true,
@@ -818,11 +824,9 @@ export async function startServer(options={}) {
       cornerPromoSublabel:typeof rawSite.cornerPromoSublabel==='string' ? rawSite.cornerPromoSublabel.trim().slice(0,48) : '',
       cornerPromoUrl:normalizeSafeHttpUrl(rawSite.cornerPromoUrl)
     };
-    const rawSmtp=map.get('smtp_settings') ? unsealAppSecrets(dataKey,map.get('smtp_settings')) : {};
-    const smtpNormalized=normalizeSmtpSettings({},rawSmtp);
     const rawRel=map.get('client_release') ? unsealReleaseSecrets(dataKey,map.get('client_release')) : {};
     const clientRelease=normalizeClientRelease(rawRel);
-    settingsCache={site,smtp:{raw:smtpNormalized,ready:isSmtpReady(smtpNormalized)},clientRelease};
+    settingsCache={site,smtp:{raw:smtpNormalized,ready:smtpReady},clientRelease};
     settingsCacheAt=Date.now();
     return settingsCache;
   }
@@ -891,6 +895,16 @@ export async function startServer(options={}) {
       for (const source of input.sources) {
         if (!uuid.test(source?.id ?? '') || !Number.isSafeInteger(source.version) || source.version<1) throw new HttpError(422,'来源版本有误');
       }
+      const uniqueIds=[...new Set(input.sources.map(s=>s.id))];
+      const {rows:allowedRows}=await db.query(
+        `SELECT s.id,s.owner_id,s.max_users FROM sources s JOIN accounts a ON a.id=s.owner_id
+         WHERE s.id=ANY($1::uuid[]) AND s.enabled AND a.enabled
+           AND (NOT s.is_private OR s.owner_id=$2::bigint OR EXISTS(
+             SELECT 1 FROM source_shares sh WHERE sh.source_id=s.id AND sh.account_id=$2::bigint))`,
+        [uniqueIds,user.id]
+      );
+      if (allowedRows.length!==uniqueIds.length) throw new HttpError(404,'来源已下架、私密未授权或不存在');
+      for (const row of allowedRows) await assertSourceCapacity(row,user.id);
       value.sources=Object.fromEntries(input.sources.map(s=>[s.id,s.version]));
     }
     const ticket=tempToken();
@@ -1137,7 +1151,7 @@ export async function startServer(options={}) {
       availability:`CASE
         WHEN s.rank_version=s.version AND s.rank_tested_at>now()-interval '${testWindow} days' THEN s.rank_score
         WHEN s.provider_version=s.version AND s.provider_total>0 THEN
-          round(7500.0 * (s.provider_passed::double precision / s.provider_total::double precision)
+          round(5800.0 * (s.provider_passed::double precision / s.provider_total::double precision)
             * (0.55 + 0.45 * LEAST(1.0, ln(1.0 + GREATEST(0.0, s.provider_passed::double precision)) / ln(61.0))))::int
         ELSE 0 END`,
       popular:`(SELECT count(DISTINCT sub.owner_id)::int FROM subscriptions sub WHERE sub.source_ids @> ARRAY[s.id] AND sub.owner_id <> s.owner_id)`,
@@ -1208,6 +1222,20 @@ export async function startServer(options={}) {
     return rows[0];
   }
 
+  async function assertSourceCapacity(source, viewerId) {
+    if (!source || source.max_users===null || source.max_users===undefined) return;
+    if (viewerId!==null && viewerId!==undefined && String(source.owner_id)===String(viewerId)) return;
+    const {rows:[cap]}=await db.query(
+      `SELECT count(DISTINCT owner_id)::int AS used,
+        coalesce(bool_or($3::bigint IS NOT NULL AND owner_id=$3::bigint),false) AS mine
+       FROM subscriptions WHERE source_ids @> ARRAY[$1::uuid] AND owner_id<>$2`,
+      [source.id,source.owner_id,viewerId ?? null]
+    );
+    if (!cap?.mine && (cap?.used ?? 0)>=source.max_users) {
+      throw new HttpError(403,'该来源使用人数已满，无权查看或获取节点信息');
+    }
+  }
+
   async function sourceDetails(id,url,viewerId=null) {
     const page=Number(url.searchParams.get('page') ?? 0);
     const version=Number(url.searchParams.get('version'));
@@ -1221,12 +1249,13 @@ export async function startServer(options={}) {
     if (countries.length>32 || countries.some(v=>!/^[A-Z]{2}$/.test(v))) {
       throw new HttpError(422,'目录筛选无效');
     }
-    const {rows:[meta]}=await db.query(`SELECT s.id,s.owner_id,s.version,s.is_private
+    const {rows:[meta]}=await db.query(`SELECT s.id,s.owner_id,s.version,s.is_private,s.max_users
       FROM sources s JOIN accounts a ON a.id=s.owner_id
       WHERE s.id=$1 AND (s.enabled OR ($2::bigint IS NOT NULL AND s.owner_id=$2)) AND a.enabled
         AND (NOT s.is_private OR ($2::bigint IS NOT NULL AND (s.owner_id=$2 OR EXISTS(
           SELECT 1 FROM source_shares sh WHERE sh.source_id=s.id AND sh.account_id=$2))))`,[id,viewerId]);
     if (!meta) throw new HttpError(404,'来源已下架或不存在');
+    await assertSourceCapacity(meta,viewerId);
     if (meta.version!==version) throw new HttpError(409,'来源已更新，请重新打开详情');
     const scope=meta.owner_id===viewerId ? 'owner' : (meta.is_private ? 'priv' : 'pub');
     const epoch=await get('catalog-revision') || '0';
@@ -1731,7 +1760,7 @@ export async function startServer(options={}) {
       const availabilityScoreSql=`CASE
         WHEN s.rank_version=s.version AND s.rank_tested_at>now()-interval '${testWindow} days' THEN s.rank_score
         WHEN s.provider_version=s.version AND s.provider_total>0 THEN
-          round(7500.0 * (s.provider_passed::double precision / s.provider_total::double precision)
+          round(5800.0 * (s.provider_passed::double precision / s.provider_total::double precision)
             * (0.55 + 0.45 * LEAST(1.0, ln(1.0 + GREATEST(0.0, s.provider_passed::double precision)) / ln(61.0))))::int
         ELSE 0 END`;
       const params=[];
@@ -1798,7 +1827,11 @@ export async function startServer(options={}) {
           s.quota,s.fetched_at AS "fetchedAt",
           a.id AS "ownerId",a.display_name AS provider,a.avatar,a.avatar_version
           FROM sources s JOIN accounts a ON a.id=s.owner_id
-          WHERE s.id=$1 AND s.enabled AND NOT s.is_private AND s.takedown_at IS NULL AND a.enabled`,[sourceId]),
+          WHERE s.id=$1 AND s.enabled AND NOT s.is_private AND s.takedown_at IS NULL AND a.enabled
+            AND (s.max_users IS NULL OR (
+              SELECT count(DISTINCT sub.owner_id)::int FROM subscriptions sub
+              WHERE sub.source_ids @> ARRAY[s.id] AND sub.owner_id <> s.owner_id
+            ) < s.max_users)`,[sourceId]),
         db.query(`SELECT passed,failed,node_results FROM usage_reports
           WHERE source_id=$1 AND source_version=(SELECT version FROM sources WHERE id=$1)
             AND tested_at > now() - interval '${testWindow} days'`,[sourceId])
@@ -1892,8 +1925,9 @@ export async function startServer(options={}) {
       const [site,smtp,providers]=await Promise.all([loadSiteSettings(),loadSmtpConfig(),handleOAuth.getRuntime().then(r=>Object.keys(r).filter(k=>r[k]?.enabled && r[k]?.id && r[k]?.secret))]);
       return send(res,200,{
         registrationEnabled:site.registrationEnabled,
-        requireEmail:site.requireEmail && smtp.ready,
+        requireEmail:site.requireEmail,
         emailEnabled:smtp.ready,
+        directRegisterAllowed:site.registrationEnabled && (!site.requireEmail || smtp.ready),
         providers:oauthOrigin ? providers : [],
         maintenance:{enabled:site.maintenanceEnabled,message:site.maintenanceMessage}
       });
@@ -2030,16 +2064,19 @@ export async function startServer(options={}) {
       if (path.endsWith('/register')) {
         const [site,smtp]=await Promise.all([loadSiteSettings(),loadSmtpConfig()]);
         if (!site.registrationEnabled) throw new HttpError(403,'当前已关闭新用户注册');
+        if (site.requireEmail && !smtp.ready) {
+          throw new HttpError(403,'当前仅支持邮箱验证注册或第三方账号登录，请使用 GitHub / LINUX DO 登录');
+        }
         if (!/^[a-z0-9_.-]{3,32}$/.test(name) || Buffer.byteLength(input.password)<8) throw new HttpError(422,'账号需为 3–32 个字母、数字或 ._-，密码至少 8 字节');
         if (name==='admin' || name===adminName) throw new HttpError(409,'该账号名称已保留');
         const display=text(input.displayName || name,48,'显示名');
-        const email=cleanEmail(input.email, site.requireEmail && smtp.ready);
+        const email=cleanEmail(input.email, site.requireEmail);
         const pwdHash=await bcrypt.hash(passwordBytes(input.password),10);
         const client=await db.connect();
         try {
           await client.query('BEGIN');
           let verifiedAt=null;
-          if (email && smtp.ready) {
+          if (site.requireEmail || (email && smtp.ready)) {
             await verifyEmailCode(client,'register',email,input.code);
             verifiedAt=new Date();
           }
@@ -2091,8 +2128,8 @@ export async function startServer(options={}) {
       const input=await bodyOf(req);
       const displayName=text(input.displayName,48,'显示名');
       const smtpCfg=await loadSmtpConfig();
-      if (smtpCfg.ready && input.email!==undefined && (input.email || null)!==(user.email || null)) {
-        throw new HttpError(400,'站点已启用邮箱验证码，请使用邮箱验证码绑定或更换邮箱');
+      if ((smtpCfg.ready || siteSettings.requireEmail) && input.email!==undefined && (input.email || null)!==(user.email || null)) {
+        throw new HttpError(400,'请使用邮箱验证码绑定或更换邮箱');
       }
       let email=user.email ?? null;
       if (!smtpCfg.ready && input.email!==undefined) {
@@ -2193,7 +2230,7 @@ export async function startServer(options={}) {
           version=version+1,updated_at=now(),fetched_at=now(),provider_passed=$8,provider_total=$9,
           provider_country=$10,provider_nodes=$11,provider_tested_at=now(),provider_version=version+1,max_users=$12,filter_keywords=$13,quota=$14,refresh_id=NULL,refresh_started_at=NULL,
           last_refresh_error='',next_refresh_at=CASE WHEN $4='url' THEN now()+interval '8 hours' ELSE NULL END,
-          rank_version=version+1,rank_tested_at=now(),rank_score=round(7500.0*$8::integer/GREATEST(1,$9::integer))::int,
+          rank_version=version+1,rank_tested_at=now(),rank_score=round(5800.0*$8::integer/GREATEST(1,$9::integer))::int,
           exit_regions=coalesce((SELECT jsonb_object_agg(e.key,e.value) FROM jsonb_each(exit_regions) e WHERE e.key=ANY($7::text[])), '{}'::jsonb) || $15::jsonb,
           exit_countries=coalesce((SELECT array_agg(DISTINCT upper(e.value->>'country') ORDER BY upper(e.value->>'country'))
             FROM jsonb_each(coalesce((SELECT jsonb_object_agg(e2.key,e2.value) FROM jsonb_each(exit_regions) e2 WHERE e2.key=ANY($7::text[])), '{}'::jsonb) || $15::jsonb) e
@@ -2201,7 +2238,7 @@ export async function startServer(options={}) {
           enabled=$17,is_private=$18
           WHERE id=$1 AND owner_id=$2 AND version=$16 RETURNING id,version,enabled,is_private AS "isPrivate"`,[...args,existing.version,nextEnabled,isPrivate])
         : await db.query(`INSERT INTO sources(id,owner_id,title,kind,upstream_url,body,fingerprints,node_count,provider_passed,provider_total,provider_country,provider_nodes,max_users,filter_keywords,quota,exit_regions,exit_countries,is_private,provider_tested_at,next_refresh_at,rank_score,rank_version,rank_tested_at)
-          VALUES($1,$2,$3,$4,$5,$6,$7::text[],cardinality($7::text[]),$8,$9,$10,$11,$12,$13,$14,$15,$16::text[],$17::boolean,now(),CASE WHEN $4='url' THEN now()+interval '8 hours' ELSE NULL END,round(7500.0*$8::integer/GREATEST(1,$9::integer))::int,1,now()) RETURNING id,version,enabled,is_private AS "isPrivate"`,[...args,extractExitCountries(results.exits),isPrivate]);
+          VALUES($1,$2,$3,$4,$5,$6,$7::text[],cardinality($7::text[]),$8,$9,$10,$11,$12,$13,$14,$15,$16::text[],$17::boolean,now(),CASE WHEN $4='url' THEN now()+interval '8 hours' ELSE NULL END,round(5800.0*$8::integer/GREATEST(1,$9::integer))::int,1,now()) RETURNING id,version,enabled,is_private AS "isPrivate"`,[...args,extractExitCountries(results.exits),isPrivate]);
       if (!write.rowCount) throw new HttpError(409,'来源已变更，请重试');
       await upsertNodeReports(db,user.id,results.samples,results.exits).catch(()=>{});
       await db.query(recomputeSourceRank,[write.rows[0].id,write.rows[0].version]).catch(()=>{});
@@ -2308,13 +2345,14 @@ export async function startServer(options={}) {
       if (method==='GET' && action==='nodes') {
         const previous=(req.headers['if-none-match'] ?? '').match(/^"([a-f0-9-]+)-(\d{1,10})"$/);
         const knownVersion=previous?.[1]===id ? Number(previous[2]) : null;
-        const {rows:[source]}=await db.query(`SELECT s.id,s.version,s.fetched_at,
+        const {rows:[source]}=await db.query(`SELECT s.id,s.owner_id,s.max_users,s.version,s.fetched_at,
           CASE WHEN s.version=$2::bigint THEN NULL ELSE s.body END AS body
           FROM sources s JOIN accounts a ON a.id=s.owner_id
           WHERE s.id=$1 AND (s.enabled OR s.owner_id=$3) AND a.enabled
             AND (NOT s.is_private OR s.owner_id=$3 OR EXISTS(
               SELECT 1 FROM source_shares sh WHERE sh.source_id=s.id AND sh.account_id=$3))`,[id,knownVersion,user.id]);
         if (!source) throw new HttpError(404,'来源已下架或不存在');
+        await assertSourceCapacity(source,user.id);
         const etag=`"${source.id}-${source.version}"`;
         const headers={ETag:etag,'X-Fetched-At':source.fetched_at.toISOString(),'X-Source-Version':String(source.version),Vary:'Accept-Encoding'};
         if (source.body===null) return send(res,304,null,headers);

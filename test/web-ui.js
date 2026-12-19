@@ -195,6 +195,63 @@ test('Server Portal serves product overview, live stats, downloads & interactive
   });
   assert.equal(subCreateRes.status, 201);
 
+  // Security check: unauthorized 3rd user cannot fetch full or private source nodes/details/edit/ticket
+  const privConfigs = [{ name: 'PRIV-SECRET', type: 'vless', server: 'priv.example', port: 443, uuid: '88888888-9db4-46dd-953a-d72fb7bedf6c' }];
+  const privParsed = normalizeNodes(JSON.stringify(privConfigs));
+  const privSig = createHash('sha256').update(JSON.stringify(privParsed.nodes)).digest('hex');
+  const privTk = await (await fetch(`${app.url}/api/test-ticket`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'publish', draft: { signature: privSig, upstream: null } })
+  })).json();
+  const privPub = await (await fetch(`${app.url}/api/sources`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: '私密专属来源',
+      configs: privConfigs,
+      isPrivate: true,
+      ticket: privTk.ticket,
+      results: [{ id: privParsed.nodes[0].id, outcome: 'pass', delay: 25, exitCountry: 'JP' }]
+    })
+  })).json();
+  const unauthUser = await (await fetch(`${app.url}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'portal_unauth', displayName: '无权用户', password: 'test-password-123' })
+  })).json();
+  // Full source blocked for unauth user, allowed for already-subscribed subUser
+  assert.equal((await fetch(`${app.url}/api/sources/${fullPubJson.id}/nodes`, { headers: { Authorization: `Bearer ${unauthUser.token}` } })).status, 403);
+  assert.equal((await fetch(`${app.url}/api/sources/${fullPubJson.id}/details?version=1&page=0`, { headers: { Authorization: `Bearer ${unauthUser.token}` } })).status, 403);
+  assert.equal((await fetch(`${app.url}/api/sources/${fullPubJson.id}/edit`, { headers: { Authorization: `Bearer ${unauthUser.token}` } })).status, 403);
+  assert.equal((await fetch(`${app.url}/api/public/sources/${fullPubJson.id}/nodes`)).status, 404);
+  assert.equal((await fetch(`${app.url}/api/test-ticket`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${unauthUser.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'usage', sources: [{ id: fullPubJson.id, version: 1 }] })
+  })).status, 403);
+  assert.equal((await fetch(`${app.url}/api/compositions/yaml`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${unauthUser.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sources: [{ id: fullPubJson.id, version: 1, follow: true }], profileId: 0 })
+  })).status, 409);
+  assert.equal((await fetch(`${app.url}/api/sources/${fullPubJson.id}/nodes`, { headers: { Authorization: `Bearer ${subUser.token}` } })).status, 200);
+  // Private source blocked for unauth user on every endpoint
+  assert.equal((await fetch(`${app.url}/api/sources/${privPub.id}/nodes`, { headers: { Authorization: `Bearer ${unauthUser.token}` } })).status, 404);
+  assert.equal((await fetch(`${app.url}/api/sources/${privPub.id}/details?version=1&page=0`, { headers: { Authorization: `Bearer ${unauthUser.token}` } })).status, 404);
+  assert.equal((await fetch(`${app.url}/api/sources/${privPub.id}/edit`, { headers: { Authorization: `Bearer ${unauthUser.token}` } })).status, 403);
+  assert.equal((await fetch(`${app.url}/api/public/sources/${privPub.id}/nodes`)).status, 404);
+  assert.equal((await fetch(`${app.url}/api/test-ticket`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${unauthUser.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'usage', sources: [{ id: privPub.id, version: 1 }] })
+  })).status, 404);
+  assert.equal((await fetch(`${app.url}/api/compositions/yaml`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${unauthUser.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sources: [{ id: privPub.id, version: 1, follow: true }], profileId: 0 })
+  })).status, 409);
+
   // Verify /api/public/sources default sort is availability-first & excludes full sources
   const pubListJson = await (await fetch(`${app.url}/api/public/sources`)).json();
   assert.equal(pubListJson.items.some(i => i.title === '已满来源示例'), false);
