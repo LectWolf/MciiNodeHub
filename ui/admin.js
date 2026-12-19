@@ -519,17 +519,22 @@
       svg.append(txt);
     });
 
+    const animatedLines = [];
     if (state.seriesVisible.pulls) {
       const coords = series.map((d, i) => [xAt(i), yPull(d.pulls)]);
       const lineD = smoothLinePath(coords);
       const areaD = `${lineD} L ${coords.at(-1)[0].toFixed(1)},${(padT + plotH).toFixed(1)} L ${coords[0][0].toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
-      svg.append(mk('path', { d: areaD, fill: 'url(#adm-pull-grad)' }));
-      svg.append(mk('path', { d: lineD, fill: 'none', stroke: '#10b981', 'stroke-width': '2.4', 'stroke-linecap': 'round' }));
+      svg.append(mk('path', { d: areaD, fill: 'url(#adm-pull-grad)', class: 'adm-chart-area' }));
+      const pLine = mk('path', { d: lineD, fill: 'none', stroke: '#10b981', 'stroke-width': '2.4', 'stroke-linecap': 'round', class: 'adm-chart-line' });
+      svg.append(pLine);
+      animatedLines.push(pLine);
     }
 
     if (state.seriesVisible.activeUsers) {
       const coords = series.map((d, i) => [xAt(i), yUser(d.activeUsers)]);
-      svg.append(mk('path', { d: smoothLinePath(coords), fill: 'none', stroke: '#38bdf8', 'stroke-width': '2.1', 'stroke-linecap': 'round' }));
+      const uLine = mk('path', { d: smoothLinePath(coords), fill: 'none', stroke: '#38bdf8', 'stroke-width': '2.1', 'stroke-linecap': 'round', class: 'adm-chart-line' });
+      svg.append(uLine);
+      animatedLines.push(uLine);
     }
 
     // Hover crosshair, glowing active rings & hit zones
@@ -584,6 +589,12 @@
     });
 
     wrap.append(svg);
+    for (const p of animatedLines) {
+      try {
+        const len = Math.ceil(p.getTotalLength());
+        p.style.setProperty('--path-len', String(len));
+      } catch {}
+    }
   }
 
   function renderActivityBarChart(data) {
@@ -625,8 +636,10 @@
       const hUser = (d.newUsers / maxVal) * plotH;
       const hRep = (d.reports / maxVal) * plotH;
       const band = mk('rect', { x: slotX + 1, y: padT, width: Math.max(2, slotW - 2), height: plotH, rx: 4, fill: 'var(--accent-soft)', opacity: '0.45', visibility: 'hidden' });
-      const r1 = mk('rect', { x: cx - barW - 1, y: padT + plotH - hUser, width: barW, height: Math.max(hUser, 1), rx: 3, fill: '#a78bfa' });
-      const r2 = mk('rect', { x: cx + 1, y: padT + plotH - hRep, width: barW, height: Math.max(hRep, 1), rx: 3, fill: '#f59e0b' });
+      const r1 = mk('rect', { x: cx - barW - 1, y: padT + plotH - hUser, width: barW, height: Math.max(hUser, 1), rx: 3, fill: '#a78bfa', class: 'adm-chart-bar' });
+      const r2 = mk('rect', { x: cx + 1, y: padT + plotH - hRep, width: barW, height: Math.max(hRep, 1), rx: 3, fill: '#f59e0b', class: 'adm-chart-bar' });
+      r1.style.setProperty('--bar-delay', `${Math.min(i * 14, 240)}ms`);
+      r2.style.setProperty('--bar-delay', `${Math.min(i * 14 + 35, 280)}ms`);
       const hit = mk('rect', { x: slotX, y: padT, width: slotW, height: plotH, fill: 'transparent', cursor: 'crosshair' });
       const spec = () => ({
         title: d.day,
@@ -870,6 +883,23 @@
     renderDistributionCards(an);
   }
 
+  function makeAvatarEl(name, url, small = false) {
+    const span = document.createElement('span');
+    span.className = `adm-avatar${small ? ' adm-avatar-xs' : ''}`;
+    const letter = String(name || 'M').trim().slice(0, 1).toUpperCase() || 'M';
+    if (url && /^\/api\/avatars\/[1-9]\d*(?:\?v=\d+)?$/.test(url)) {
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = '';
+      img.decoding = 'async';
+      img.onerror = () => { span.textContent = letter; };
+      span.append(img);
+    } else {
+      span.textContent = letter;
+    }
+    return span;
+  }
+
   // Load Users
   async function loadUsers() {
     const params = new URLSearchParams({
@@ -879,7 +909,9 @@
       role: getSelectValue('users-role', 'all'),
       status: getSelectValue('users-status', 'all'),
       authType: getSelectValue('users-auth-type', 'all'),
-      oauth: getSelectValue('users-oauth', 'all')
+      oauth: getSelectValue('users-oauth', 'all'),
+      resource: getSelectValue('users-resource', 'all'),
+      sort: getSelectValue('users-sort', 'id_desc')
     });
     const data = await request(`/api/admin/users?${params}`);
     const tbody = $('users-tbody');
@@ -898,13 +930,14 @@
         ].join(' ');
         tr.innerHTML = `
           <td class="adm-mono">#${u.id}</td>
-          <td><div class="adm-cell-main"><button type="button" class="adm-row-link slot-open-user">${esc(u.displayName)}</button><span class="adm-mono">@${esc(u.username)}</span></div></td>
+          <td><div class="adm-user-cell"><span class="slot-avatar"></span><div class="adm-cell-main"><button type="button" class="adm-row-link slot-open-user">${esc(u.displayName)}</button><span class="adm-mono">@${esc(u.username)}</span></div></div></td>
           <td>${emailHtml}</td>
           <td><div class="adm-cell-tags">${credsHtml} ${u.isAdmin ? '<span class="adm-tag is-ok">管理员</span>' : ''}</div></td>
           <td>${u.sourceCount} 来源 · ${u.subscriptionCount} 订阅</td>
           <td class="slot-switch"></td>
           <td class="is-right"><div class="adm-actions-cell slot-actions"></div></td>`;
 
+        tr.querySelector('.slot-avatar').replaceWith(makeAvatarEl(u.displayName || u.username, u.avatar));
         tr.querySelector('.slot-open-user').onclick = () => void openUserDetailModal(u.id);
         tr.querySelector('.slot-switch').append(
           makeInlineSwitch(u.enabled, '正常', '停用', u.enabled ? '点击停用此账号' : '点击启用此账号', async next => {
@@ -940,7 +973,8 @@
       status: getSelectValue('sources-status', 'all'),
       kind: getSelectValue('sources-kind', 'all'),
       privacy: state.sourcePrivacy,
-      activity: getSelectValue('sources-activity', 'all')
+      activity: getSelectValue('sources-activity', 'all'),
+      sort: getSelectValue('sources-sort', 'updated_desc')
     });
     const data = await request(`/api/admin/sources?${params}`);
     if (Array.isArray(data.reasons) && data.reasons.length) {
@@ -963,13 +997,14 @@
           : (s.enabled ? '<span class="adm-tag is-ok">已上架</span>' : '<span class="adm-tag is-warn">已下架</span>');
         tr.innerHTML = `
           <td><div class="adm-cell-main"><button type="button" class="adm-row-link slot-open-src">${esc(s.title)}</button><div class="adm-cell-tags">${kindTag} ${privTag} <span class="adm-mono">v${s.version}</span></div></div></td>
-          <td><div class="adm-cell-main"><strong>${esc(s.ownerDisplayName)}</strong><span class="adm-mono">@${esc(s.ownerUsername)}</span></div></td>
+          <td><div class="adm-user-cell"><span class="slot-avatar"></span><div class="adm-cell-main"><strong>${esc(s.ownerDisplayName)}</strong><span class="adm-mono">@${esc(s.ownerUsername)}</span></div></div></td>
           <td><strong>${s.nodeCount}</strong> 节点<br><small class="adm-muted">自测 ${s.providerPassed}/${s.providerTotal}</small></td>
           <td>${s.subscriberCount} 人 · ${s.activeSubscriptions7d} 活跃</td>
           <td><span class="adm-mono">${fmtDate(s.fetchedAt)}</span>${s.lastRefreshError ? `<br><small style="color:var(--danger)">${esc(s.lastRefreshError.slice(0, 32))}</small>` : ''}</td>
           <td>${stateTag}</td>
           <td class="is-right"><div class="adm-actions-cell slot-actions"></div></td>`;
 
+        tr.querySelector('.slot-avatar').replaceWith(makeAvatarEl(s.ownerDisplayName || s.ownerUsername, s.ownerAvatar, true));
         tr.querySelector('.slot-open-src').onclick = () => void openSourceDetailModal(s.id);
         const actions = tr.querySelector('.slot-actions');
         actions.append(makeIconBtn('eye', '查看节点详情', () => void openSourceDetailModal(s.id)));
@@ -1012,24 +1047,29 @@
       page: String(state.subsPage),
       pageSize: '15',
       q: $('subs-q').value.trim(),
-      activity: state.subActivity
+      activity: state.subActivity,
+      profileType: getSelectValue('subs-profile', 'all'),
+      sort: getSelectValue('subs-sort', 'pulled_desc')
     });
     const data = await request(`/api/admin/subscriptions?${params}`);
     const tbody = $('subs-tbody');
     tbody.replaceChildren();
     if (!data.items.length) {
-      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:26px">暂无符合条件的订阅</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:26px">暂无符合条件的订阅</td></tr>';
     } else {
       for (const s of data.items) {
         const tr = document.createElement('tr');
         const activeTag = s.isActive7d ? '<span class="adm-tag is-ok">活跃</span>' : '<span class="adm-tag is-warn">休眠</span>';
+        const profTag = s.profileId && Number(s.profileId) !== 0 ? '<span class="adm-tag is-info">私人规则</span>' : '';
         tr.innerHTML = `
-          <td><button type="button" class="adm-row-link slot-open-sub">${esc(s.title)}</button></td>
-          <td><div class="adm-cell-main"><strong>${esc(s.ownerDisplayName)}</strong><span class="adm-mono">@${esc(s.ownerUsername)}</span></div></td>
+          <td><div class="adm-cell-main"><button type="button" class="adm-row-link slot-open-sub">${esc(s.title)}</button>${profTag ? `<div class="adm-cell-tags">${profTag}</div>` : ''}</div></td>
+          <td><div class="adm-user-cell"><span class="slot-avatar"></span><div class="adm-cell-main"><strong>${esc(s.ownerDisplayName)}</strong><span class="adm-mono">@${esc(s.ownerUsername)}</span></div></div></td>
           <td class="adm-mono">${esc(String(s.token || '').slice(0, 12))}…</td>
-          <td>${s.sourceCount} 个来源</td>
+          <td>${s.sourceCount} 来源 · ${s.nodeCount || 0} 节点</td>
+          <td class="adm-mono">${s.pulls7d || 0} 次</td>
           <td>${activeTag} <span class="adm-mono">${fmtDate(s.lastPulledAt)}</span></td>
           <td class="is-right"><div class="adm-actions-cell slot-actions"></div></td>`;
+        tr.querySelector('.slot-avatar').replaceWith(makeAvatarEl(s.ownerDisplayName || s.ownerUsername, s.ownerAvatar, true));
         tr.querySelector('.slot-open-sub').onclick = () => void openSubDetailModal(s.id);
         const actions = tr.querySelector('.slot-actions');
         actions.append(makeIconBtn('eye', '查看订阅详情', () => void openSubDetailModal(s.id)));
@@ -1140,9 +1180,13 @@
     sf.elements.contactText.value = site.contactText || '';
     sf.elements.publicOrigin.value = site.publicOrigin || '';
     sf.elements.maintenanceMessage.value = site.maintenanceMessage || '';
+    sf.elements.cornerPromoLabel.value = site.cornerPromoLabel || '';
+    sf.elements.cornerPromoSublabel.value = site.cornerPromoSublabel || '';
+    sf.elements.cornerPromoUrl.value = site.cornerPromoUrl || '';
     setSwitch('registrationEnabled', site.registrationEnabled !== false);
     setSwitch('requireEmail', Boolean(site.requireEmail));
     setSwitch('maintenanceEnabled', Boolean(site.maintenanceEnabled));
+    setSwitch('cornerPromoEnabled', Boolean(site.cornerPromoEnabled));
 
     const smtp = settings.smtp || {};
     const mf = $('admin-smtp-form');
@@ -1186,7 +1230,11 @@
           registrationEnabled: getSwitch('registrationEnabled'),
           requireEmail: getSwitch('requireEmail'),
           maintenanceEnabled: getSwitch('maintenanceEnabled'),
-          maintenanceMessage: f.maintenanceMessage.value.trim()
+          maintenanceMessage: f.maintenanceMessage.value.trim(),
+          cornerPromoEnabled: getSwitch('cornerPromoEnabled'),
+          cornerPromoLabel: f.cornerPromoLabel.value.trim(),
+          cornerPromoSublabel: f.cornerPromoSublabel.value.trim(),
+          cornerPromoUrl: f.cornerPromoUrl.value.trim()
         }
       }, 'PUT');
       toast('通用与站点设置已保存');
@@ -1484,7 +1532,13 @@
       const data = await request(`/api/admin/users/${userId}/detail`);
       const u = data.user;
       state.detailUser = u;
-      $('user-detail-title').textContent = `${u.displayName} (@${u.username})`;
+      $('user-detail-title').replaceChildren(
+        makeAvatarEl(u.displayName || u.username, u.avatar),
+        document.createTextNode(`${u.displayName} (@${u.username})`)
+      );
+      $('user-detail-title').style.display = 'inline-flex';
+      $('user-detail-title').style.alignItems = 'center';
+      $('user-detail-title').style.gap = '8px';
       $('user-detail-subtitle').textContent = `ID #${u.id} · 注册于 ${fmtDate(u.createdAt)} · ${u.email || '未绑定邮箱'}`;
       body.replaceChildren();
 
@@ -2008,9 +2062,14 @@
   mountSelect('users-status', [['all', '全部状态'], ['enabled', '已启用'], ['disabled', '已停用']], 'all', () => { state.usersPage = 1; void loadUsers(); });
   mountSelect('users-auth-type', [['all', '全部凭据'], ['password', '已设密码'], ['oauth_only', '仅 OAuth'], ['no_password', '全部无密码']], 'all', () => { state.usersPage = 1; void loadUsers(); });
   mountSelect('users-oauth', [['all', '全部三方'], ['github', '已绑 GitHub'], ['linuxdo', '已绑 LINUX DO'], ['none', '未绑三方']], 'all', () => { state.usersPage = 1; void loadUsers(); });
+  mountSelect('users-resource', [['all', '全部资源'], ['has_sources', '有发布来源'], ['has_subs', '有创建订阅']], 'all', () => { state.usersPage = 1; void loadUsers(); });
+  mountSelect('users-sort', [['id_desc', '最新注册'], ['id_asc', '最早注册'], ['sources_desc', '发布来源最多'], ['subs_desc', '创建订阅最多']], 'id_desc', () => { state.usersPage = 1; void loadUsers(); });
   mountSelect('sources-status', [['all', '全部状态'], ['enabled', '正常上架'], ['disabled', '提供者下架'], ['takedown', '强下架']], 'all', () => { state.sourcesPage = 1; void loadSources(); });
   mountSelect('sources-kind', [['all', '全部类型'], ['url', '订阅链接'], ['list', '节点列表']], 'all', () => { state.sourcesPage = 1; void loadSources(); });
   mountSelect('sources-activity', [['all', '全部活跃度'], ['active7d', '7日活跃'], ['idle', '7日休眠']], 'all', () => { state.sourcesPage = 1; void loadSources(); });
+  mountSelect('sources-sort', [['updated_desc', '最新更新'], ['subscribers_desc', '最多人使用'], ['active7d_desc', '7日最活跃'], ['nodes_desc', '节点最多'], ['availability_desc', '可用度最高']], 'updated_desc', () => { state.sourcesPage = 1; void loadSources(); });
+  mountSelect('subs-profile', [['all', '全部规则'], ['official', '官方默认规则'], ['custom', '私人规则']], 'all', () => { state.subsPage = 1; void loadSubs(); });
+  mountSelect('subs-sort', [['pulled_desc', '最近拉取'], ['updated_desc', '最新更新'], ['pulls7d_desc', '7日拉取最多'], ['nodes_desc', '节点最多'], ['sources_desc', '引用来源最多']], 'pulled_desc', () => { state.subsPage = 1; void loadSubs(); });
   mountSelect('smtp-security-select', [['ssl', 'SSL / TLS (465)'], ['starttls', 'STARTTLS (587)'], ['none', '不加密 (25)']], 'ssl');
   mountSelect('takedown-reason-select', [['invalid', '节点长期失效'], ['owner_request', '提供方要求下架'], ['abuse', '违规内容'], ['other', '其他原因']], 'invalid');
 

@@ -146,8 +146,27 @@ const recomputeSourceRank=`
       AND r.tested_at>now()-interval '${testWindow} days'
     LIMIT 1
   ),
+  src_ctx AS (
+    SELECT s.*,
+      (SELECT count(DISTINCT sub.owner_id)::double precision FROM subscriptions sub
+       WHERE sub.source_ids @> ARRAY[s.id] AND sub.owner_id <> s.owner_id) AS active_users,
+      (SELECT avg(nr.delay)::double precision FROM node_reports nr
+       WHERE nr.node_id = ANY(s.fingerprints) AND nr.account_id <> s.owner_id
+         AND nr.outcome='pass' AND nr.delay IS NOT NULL
+         AND nr.tested_at > now() - interval '${testWindow} days') AS user_avg_delay,
+      (SELECT avg((e.value->>'delay')::double precision) FROM jsonb_each(coalesce(s.provider_nodes,'{}'::jsonb)) e
+       WHERE s.provider_version=s.version AND e.value->>'outcome'='pass' AND (e.value->>'delay') ~ '^\\d+$') AS prov_avg_delay,
+      (SELECT avg(LEAST(100.0, GREATEST(0.0, (e.value->'quality'->>'qualityScore')::double precision))) / 100.0
+       FROM jsonb_each(coalesce(s.exit_regions,'{}'::jsonb)) e
+       WHERE (e.value->'quality'->>'qualityScore') ~ '^\\d+(\\.\\d+)?$') AS avg_quality
+    FROM sources s
+    WHERE s.id=$1 AND s.version=$2
+  ),
   calc AS (
-    SELECT s.id, s.version, ua.reporters, ua.w_total,
+    SELECT s.id, s.version, s.node_count, s.provider_version, s.provider_passed,
+      s.active_users, ua.reporters, ua.w_total,
+      COALESCE(s.user_avg_delay, s.prov_avg_delay) AS avg_delay,
+      s.avg_quality,
       CASE WHEN ua.w_total > 0 THEN (ua.w_passed + 0.75) / (ua.w_total + 1.0) ELSE NULL END AS u_rate,
       (ua.reporters / (ua.reporters + 2.0)) AS confidence,
       CASE WHEN s.provider_version=s.version AND s.provider_total>0 THEN
@@ -167,30 +186,57 @@ const recomputeSourceRank=`
           ELSE 0.78
         END
       ELSE NULL END AS retest_rate
-    FROM sources s
+    FROM src_ctx s
     CROSS JOIN user_agg ua
     LEFT JOIN provider_retest pr ON true
-    WHERE s.id=$1 AND s.version=$2
   ),
   combined AS (
-    SELECT id, version,
+    SELECT id, version, node_count, provider_version, provider_passed, active_users, reporters,
+      avg_delay, avg_quality,
       CASE
         WHEN retest_rate IS NOT NULL AND pub_rate IS NOT NULL THEN (0.65 * retest_rate + 0.35 * pub_rate)
         ELSE coalesce(retest_rate, pub_rate)
       END AS p_rate,
       u_rate, confidence, w_total
     FROM calc
+  ),
+  scored AS (
+    SELECT id, version, node_count, provider_version, provider_passed, active_users, reporters, avg_delay, avg_quality,
+      CASE
+        WHEN u_rate IS NOT NULL AND w_total > 0 AND p_rate IS NOT NULL THEN
+          ((0.70 * confidence) / (0.70 * confidence + 0.30)) * u_rate +
+          (1.0 - ((0.70 * confidence) / (0.70 * confidence + 0.30))) * p_rate
+        WHEN u_rate IS NOT NULL AND w_total > 0 THEN 0.85 * confidence * u_rate
+        WHEN p_rate IS NOT NULL THEN p_rate
+        ELSE 0.0
+      END AS r_pass
+    FROM combined
+  ),
+  factors AS (
+    SELECT id, version, r_pass,
+      GREATEST(
+        CASE WHEN provider_version=version THEN provider_passed::double precision ELSE 0.0 END,
+        round(node_count::double precision * r_pass)
+      ) AS est_usable,
+      CASE WHEN avg_delay IS NOT NULL THEN
+        LEAST(1.0, GREATEST(0.10, 1.0 / (1.0 + GREATEST(0.0, avg_delay - 100.0) / 550.0)))
+      ELSE 0.50 END AS s_latency,
+      COALESCE(avg_quality, 0.55) AS s_quality,
+      (0.55 * (active_users / (active_users + 8.0)) + 0.45 * (reporters / (reporters + 3.0))) AS s_community
+    FROM scored
   )
   UPDATE sources s SET rank_version=$2, rank_tested_at=now(),
-    rank_score=LEAST(10000, GREATEST(0, round(10000 * CASE
-      WHEN c.u_rate IS NOT NULL AND c.w_total > 0 AND c.p_rate IS NOT NULL THEN
-        ((0.70 * c.confidence) / (0.70 * c.confidence + 0.30)) * c.u_rate +
-        (1.0 - ((0.70 * c.confidence) / (0.70 * c.confidence + 0.30))) * c.p_rate
-      WHEN c.u_rate IS NOT NULL AND c.w_total > 0 THEN 0.85 * c.confidence * c.u_rate
-      WHEN c.p_rate IS NOT NULL THEN 0.75 * c.p_rate
-      ELSE 0.0
-    END)::int))
-  FROM combined c WHERE s.id=c.id AND s.version=c.version
+    rank_score=LEAST(10000, GREATEST(0, round(10000 *
+      (CASE WHEN f.est_usable < 1 OR f.r_pass <= 0 THEN 0.0
+            WHEN f.r_pass < 0.15 THEN f.r_pass / 0.15
+            ELSE 1.0 END) *
+      (0.38 * f.r_pass
+       + 0.22 * LEAST(1.0, ln(1.0 + GREATEST(0.0, f.est_usable)) / ln(61.0))
+       + 0.16 * f.s_latency
+       + 0.10 * f.s_quality
+       + 0.14 * f.s_community)
+    )::int))
+  FROM factors f WHERE s.id=f.id AND s.version=f.version
 `;
 
 function extractExitCountries(exitRegions) {
@@ -204,7 +250,7 @@ function extractExitCountries(exitRegions) {
 }
 
 const reqContext = new AsyncLocalStorage();
-const cardColumns = `s.id,s.title,s.kind,s.version,s.enabled,s.is_private,s.updated_at,s.fetched_at,
+const cardColumns = `s.id,s.title,s.kind,s.version,s.enabled,s.is_private,s.created_at,s.updated_at,s.fetched_at,
   s.takedown_at AS "takedownAt",s.takedown_reason AS "takedownReason",s.last_refresh_error AS "lastRefreshError",
   s.node_count,
   a.display_name AS provider,
@@ -266,6 +312,19 @@ function send(res, status, payload, headers={}) {
   }
   res.writeHead(status,{ 'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store', ...headers });
   res.end(jsonBuf);
+}
+
+function normalizeSafeHttpUrl(raw, maxLen = 240) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > maxLen) return '';
+  try {
+    const u = new URL(trimmed);
+    if ((u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password) {
+      return u.toString();
+    }
+  } catch {}
+  return '';
 }
 
 function avatarUrlFor(row) {
@@ -531,6 +590,17 @@ export async function startServer(options={}) {
       SELECT array_agg(DISTINCT upper(e.value->>'country') ORDER BY upper(e.value->>'country'))
       FROM jsonb_each(exit_regions) e WHERE (e.value->>'country') ~ '^[A-Za-z]{2}$' AND upper(e.value->>'country') NOT IN ('XX','ZZ')
     ),'{}'::text[]) WHERE exit_countries='{}'::text[] AND exit_regions<>'{}'::jsonb`);
+    await db.query(`UPDATE sources SET created_at = LEAST(updated_at, fetched_at, provider_tested_at) WHERE created_at > updated_at + interval '1 second'`).catch(()=>{});
+    await db.query(`INSERT INTO node_reports(node_id,account_id,outcome,delay,exit_country,ip_quality,tested_at)
+      SELECT e.key,u.account_id,e.value->>'outcome',
+        CASE WHEN (e.value->>'delay') ~ '^\\d+$' THEN (e.value->>'delay')::int ELSE NULL END,
+        CASE WHEN (e.value->>'exitCountry') ~ '^[A-Za-z]{2}$' THEN upper(e.value->>'exitCountry') ELSE NULL END,
+        e.value->'ipQuality',u.tested_at
+      FROM usage_reports u, jsonb_each(u.node_results) e
+      WHERE u.tested_at > now() - interval '${testWindow} days'
+        AND e.value->>'outcome' IN ('pass','fail','timeout')
+        AND NOT EXISTS (SELECT 1 FROM node_reports LIMIT 1)
+      ON CONFLICT (node_id,account_id) DO NOTHING`).catch(()=>{});
     await ensureEncryption(db,dataKey);
     if (adminPassword) {
       const prepared=passwordBytes(adminPassword);
@@ -576,6 +646,63 @@ export async function startServer(options={}) {
   let sourceNodeCacheBytes = 0;
   const inFlightSourceLoads = new Map();
   const inFlightExports = new Map();
+  const inFlightSelections = new Map();
+
+  // 有界内存缓存：静态资源（免磁盘读与重复 gzip）与热点头像 LRU（最多 256 项 / 8 MB）
+  const webFileCache = new Map();
+  const maxCachedAvatars = 256;
+  const maxCachedAvatarBytes = 8 * 1024 * 1024;
+  const avatarCache = new Map();
+  let avatarCacheBytes = 0;
+  function putAvatarCache(accountId, entry) {
+    if (!entry?.bytes?.length || entry.bytes.length > 256 * 1024) return;
+    const idKey = String(accountId);
+    if (avatarCache.has(idKey)) {
+      avatarCacheBytes -= avatarCache.get(idKey).bytes.length;
+      avatarCache.delete(idKey);
+    }
+    while (avatarCache.size >= maxCachedAvatars || avatarCacheBytes + entry.bytes.length > maxCachedAvatarBytes) {
+      const oldest = avatarCache.keys().next().value;
+      if (oldest === undefined) break;
+      avatarCacheBytes -= avatarCache.get(oldest).bytes.length;
+      avatarCache.delete(oldest);
+    }
+    avatarCache.set(idKey, entry);
+    avatarCacheBytes += entry.bytes.length;
+  }
+
+  async function upsertNodeReports(client, accountId, samples = {}, exits = {}) {
+    const entries = Object.entries(samples || {});
+    if (!entries.length) return;
+    const nodeIds = [];
+    const outcomes = [];
+    const delays = [];
+    const countries = [];
+    const qualities = [];
+    for (const [nodeId, sample] of entries) {
+      if (!sample || !['pass', 'fail', 'timeout'].includes(sample.outcome)) continue;
+      nodeIds.push(nodeId);
+      outcomes.push(sample.outcome);
+      delays.push(sample.outcome === 'pass' && Number.isInteger(sample.delay) ? sample.delay : null);
+      const ex = exits?.[nodeId] || null;
+      const cc = ex?.country || sample.exitCountry || null;
+      countries.push(typeof cc === 'string' && /^[A-Z]{2}$/.test(cc) && !['XX', 'ZZ'].includes(cc) ? cc : null);
+      const q = ex?.quality || sample.ipQuality || null;
+      qualities.push(q ? JSON.stringify(q) : null);
+    }
+    if (!nodeIds.length) return;
+    await client.query(`INSERT INTO node_reports(node_id,account_id,outcome,delay,exit_country,ip_quality,tested_at)
+      SELECT t.node_id,$1::bigint,t.outcome,t.delay,t.exit_country,t.ip_quality::jsonb,now()
+      FROM unnest($2::text[],$3::text[],$4::int[],$5::text[],$6::text[])
+        AS t(node_id,outcome,delay,exit_country,ip_quality)
+      ON CONFLICT (node_id,account_id) DO UPDATE SET
+        outcome=excluded.outcome,
+        delay=excluded.delay,
+        exit_country=COALESCE(excluded.exit_country,node_reports.exit_country),
+        ip_quality=COALESCE(excluded.ip_quality,node_reports.ip_quality),
+        tested_at=excluded.tested_at`,
+      [accountId, nodeIds, outcomes, delays, countries, qualities]);
+  }
 
   function putSourceNodeCache(cacheKey, nodes, approxBytes) {
     if (approxBytes > maxSingleSourceBytes) return;
@@ -672,7 +799,11 @@ export async function startServer(options={}) {
       registrationEnabled:rawSite.registrationEnabled!==false,
       requireEmail:rawSite.requireEmail===true,
       maintenanceEnabled:rawSite.maintenanceEnabled===true,
-      maintenanceMessage:typeof rawSite.maintenanceMessage==='string' ? rawSite.maintenanceMessage : ''
+      maintenanceMessage:typeof rawSite.maintenanceMessage==='string' ? rawSite.maintenanceMessage : '',
+      cornerPromoEnabled:rawSite.cornerPromoEnabled===true,
+      cornerPromoLabel:typeof rawSite.cornerPromoLabel==='string' ? rawSite.cornerPromoLabel.trim().slice(0,20) : '',
+      cornerPromoSublabel:typeof rawSite.cornerPromoSublabel==='string' ? rawSite.cornerPromoSublabel.trim().slice(0,48) : '',
+      cornerPromoUrl:normalizeSafeHttpUrl(rawSite.cornerPromoUrl)
     };
     const rawSmtp=map.get('smtp_settings') ? unsealAppSecrets(dataKey,map.get('smtp_settings')) : {};
     const smtpNormalized=normalizeSmtpSettings({},rawSmtp);
@@ -881,10 +1012,14 @@ export async function startServer(options={}) {
   async function publicStats() {
     const epoch=await get('catalog-revision') || '0';
     const cacheKey=key('public-stats',epoch);
-    const [cached,release]=await Promise.all([
+    const [cached,release,site]=await Promise.all([
       cache.get(cacheKey).catch(()=>null),
-      loadClientRelease().catch(()=>normalizeClientRelease())
+      loadClientRelease().catch(()=>normalizeClientRelease()),
+      loadSiteSettings().catch(()=>({}))
     ]);
+    const cornerPromo=(site.cornerPromoEnabled && site.cornerPromoLabel && site.cornerPromoUrl)
+      ? { label:site.cornerPromoLabel, sublabel:site.cornerPromoSublabel || '', url:site.cornerPromoUrl }
+      : null;
     const binPath=resolveDesktopBinary(release);
     const rawCdnUrl=release.r2PublicUrl || release.windowsUrl || '';
     let cdnHost='';
@@ -908,7 +1043,7 @@ export async function startServer(options={}) {
         note:'统一服务端 API 已就绪，Android 客户端敬请期待'
       }
     };
-    if (cached) return {...JSON.parse(cached),downloads};
+    if (cached) return {...JSON.parse(cached),downloads,cornerPromo};
     const [{rows:[totals]},{rows:topCountries}]=await Promise.all([
       db.query(`SELECT count(*)::int AS "sourcesCount",
         coalesce(sum(s.node_count),0)::int AS "nodesCount",
@@ -927,7 +1062,7 @@ export async function startServer(options={}) {
       topCountries
     };
     await cache.set(cacheKey,JSON.stringify(stats),{EX:60}).catch(()=>{});
-    return {...stats,downloads};
+    return {...stats,downloads,cornerPromo};
   }
 
   async function listSources(url, user) {
@@ -942,7 +1077,7 @@ export async function startServer(options={}) {
     const search=(q.get('q') || '').trim().toLowerCase().slice(0,80);
     const sort=q.get('sort') ?? (mine ? 'updated':'availability');
     const after=q.get('after');
-    if ((after && after.length>300) || !['availability','updated','nodes'].includes(sort) ||
+    if ((after && after.length>300) || !['availability','popular','newest','updated','nodes'].includes(sort) ||
       [country,testRegion].some(value=>value!==null && !/^[A-Z]{2}$/.test(value)) ||
       (provider!==null && !/^[1-9]\d{0,17}$/.test(provider))) throw new HttpError(422,'目录筛选无效');
     const countrySet=new Set();
@@ -987,8 +1122,12 @@ export async function startServer(options={}) {
     const score={
       availability:`CASE
         WHEN s.rank_version=s.version AND s.rank_tested_at>now()-interval '${testWindow} days' THEN s.rank_score
-        WHEN s.provider_version=s.version AND s.provider_total>0 THEN (7500::bigint*s.provider_passed/s.provider_total)::int
+        WHEN s.provider_version=s.version AND s.provider_total>0 THEN
+          round(7500.0 * (s.provider_passed::double precision / s.provider_total::double precision)
+            * (0.55 + 0.45 * LEAST(1.0, ln(1.0 + GREATEST(0.0, s.provider_passed::double precision)) / ln(61.0))))::int
         ELSE 0 END`,
+      popular:`(SELECT count(DISTINCT sub.owner_id)::int FROM subscriptions sub WHERE sub.source_ids @> ARRAY[s.id] AND sub.owner_id <> s.owner_id)`,
+      newest:'0',
       nodes:'s.node_count',updated:'0'
     }[sort];
     const searchPattern=search ? `%${search}%` : null;
@@ -1011,22 +1150,23 @@ export async function startServer(options={}) {
           WHERE sub.source_ids @> ARRAY[s.id] AND sub.owner_id <> s.owner_id
         ) < s.max_users)`;
     const filterArgs=[mine ? user.id:null,provider,countries.length ? countries : null,testRegion,favorites ? user.id:null,...cursor.slice(0,3),searchPattern,user.id,exclusive,excludeFull];
+    const timeCol=sort==='newest' ? 's.created_at' : 's.updated_at';
     const [{rows},{rows:countRows}]=await Promise.all([
       db.query(`WITH filtered AS NOT MATERIALIZED (
-        SELECT s.id,s.updated_at,${score} AS score ${baseFilter}
+        SELECT s.id,${timeCol} AS sort_time,${score} AS score ${baseFilter}
       ), page AS MATERIALIZED (
-        SELECT id,updated_at,score FROM filtered
-        WHERE $6::int IS NULL OR (score,updated_at,id)<($6,$7::timestamptz,$8::uuid)
-        ORDER BY score DESC,updated_at DESC,id DESC LIMIT 25 OFFSET $13::int
+        SELECT id,sort_time,score FROM filtered
+        WHERE $6::int IS NULL OR (score,sort_time,id)<($6,$7::timestamptz,$8::uuid)
+        ORDER BY score DESC,sort_time DESC,id DESC LIMIT 25 OFFSET $13::int
       )
       SELECT ${cardColumns},
         (s.is_private AND s.owner_id<>$10::bigint) AS shared_with_me,
         p.score,
-        to_char(p.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,r.reporters,r.passed,r.failed
+        to_char(p.sort_time AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,r.reporters,r.passed,r.failed
       FROM page p JOIN sources s ON s.id=p.id JOIN accounts a ON a.id=s.owner_id LEFT JOIN LATERAL (
         SELECT count(*)::int AS reporters,coalesce(sum(q.passed),0)::int AS passed,coalesce(sum(q.failed),0)::int AS failed
         FROM usage_reports q WHERE q.source_id=s.id AND q.account_id<>s.owner_id AND q.source_version=s.version AND q.tested_at>now()-interval '${testWindow} days'
-      ) r ON true ORDER BY p.score DESC,p.updated_at DESC,p.id DESC`,
+      ) r ON true ORDER BY p.score DESC,p.sort_time DESC,p.id DESC`,
       [...filterArgs,offset]),
       !after ? db.query(`SELECT count(*)::int AS total ${baseFilter} AND ($6::int IS NULL OR true) AND ($7::timestamptz IS NULL OR true) AND ($8::uuid IS NULL OR true)`,filterArgs) : Promise.resolve({rows:[{total:null}]})
     ]);
@@ -1113,18 +1253,17 @@ export async function startServer(options={}) {
         date_trunc('day',max(tested_at) AT TIME ZONE 'UTC')::date::text AS last_day
       FROM usage_reports WHERE source_id=$1 AND source_version=$2 AND account_id<>(SELECT owner_id FROM sources WHERE id=$1) AND tested_at>now()-interval '${testWindow} days'
       GROUP BY country ORDER BY reporters DESC`,[id,version]);
-    const metrics=safeNodes.length ? db.query(`WITH recent AS MATERIALIZED (
-        SELECT node_results FROM usage_reports
-        WHERE source_id=$1 AND source_version=$2 AND account_id<>(SELECT owner_id FROM sources WHERE id=$1) AND tested_at>now()-interval '${testWindow} days'
-        ORDER BY tested_at DESC LIMIT ${detailReporterLimit}
-      ), samples AS (
-        SELECT k, node_results->k AS result FROM recent CROSS JOIN unnest($3::text[]) AS ids(k)
-        WHERE node_results ? k
-      )
-      SELECT k AS id,count(*)::int AS total,
-        count(*) FILTER (WHERE result->>'outcome'='pass')::int AS passed,
-        round(avg((result->>'delay')::int))::int AS delay
-      FROM samples GROUP BY k`,[id,version,safeNodes]) : Promise.resolve({rows:[]});
+    const metrics=safeNodes.length ? db.query(`SELECT
+        nr.node_id AS id,
+        count(*)::int AS total,
+        count(*) FILTER (WHERE nr.outcome='pass')::int AS passed,
+        round(avg(nr.delay) FILTER (WHERE nr.outcome='pass' AND nr.delay IS NOT NULL))::int AS delay,
+        (array_agg(nr.exit_country ORDER BY nr.tested_at DESC) FILTER (WHERE nr.exit_country IS NOT NULL))[1] AS "exitCountry",
+        (array_agg(nr.ip_quality ORDER BY nr.tested_at DESC) FILTER (WHERE nr.ip_quality IS NOT NULL))[1] AS "ipQuality",
+        (array_agg(nr.tested_at ORDER BY nr.tested_at DESC) FILTER (WHERE nr.exit_country IS NOT NULL OR nr.ip_quality IS NOT NULL))[1] AS "exitAt"
+      FROM node_reports nr
+      WHERE nr.node_id = ANY($1::text[]) AND nr.account_id <> $2 AND nr.tested_at > now() - interval '${testWindow} days'
+      GROUP BY nr.node_id`,[safeNodes,card.owner_id]) : Promise.resolve({rows:[]});
     const latest=db.query(`SELECT passed,failed,tested_at,
         (SELECT round(avg((elem.value->>'delay')::int))::int FROM jsonb_each(node_results) elem
          WHERE elem.value->>'outcome'='pass' AND elem.value->>'delay' ~ '^\\d+$') AS "avgDelay"
@@ -1139,10 +1278,38 @@ export async function startServer(options={}) {
     const [{rows:regions},{rows:observations},{rows:latestRows},{rows:[providerRetest]}]=await Promise.all([reports,metrics,latest,retest]);
     const {nodes:retestedNodes,...retestSummary}=providerRetest ?? {};
     const usersByNode=new Map(observations.map(item=>[item.id,item]));
-    const payload={...card,filteredNodeCount:filtered_node_count ?? card.node_count,regions,latestReport:latestRows[0] ?? null,providerRetest:providerRetest ? retestSummary : null,sampleLimit:detailReporterLimit,nodes:safeNodes.map(nodeId=>({
-      id:nodeId,provider:provider_nodes?.[nodeId] ?? null,providerRetest:retestedNodes?.[nodeId] ?? null,
-      usage:usersByNode.get(nodeId) ?? null,exitRegion:exit_regions?.[nodeId] ?? null
-    }))};
+    const mergedExitFor=(nodeId)=>{
+      const saved=exit_regions?.[nodeId] ?? null;
+      const obs=usersByNode.get(nodeId);
+      if (!obs || (!obs.exitCountry && !obs.ipQuality)) return saved;
+      if (!saved) {
+        return {
+          ...(obs.exitCountry ? {country:obs.exitCountry} : {}),
+          ...(obs.ipQuality ? {quality:obs.ipQuality} : {}),
+          ...(obs.exitAt ? {verifiedAt:new Date(obs.exitAt).toISOString()} : {}),
+          method:'community-egress'
+        };
+      }
+      const savedTime=saved.verifiedAt ? Date.parse(saved.verifiedAt) : 0;
+      const obsTime=obs.exitAt ? new Date(obs.exitAt).getTime() : 0;
+      const fresher=obsTime>savedTime;
+      const nextCountry=(fresher && obs.exitCountry) ? obs.exitCountry : (saved.country || obs.exitCountry || null);
+      const nextQuality=(fresher && obs.ipQuality) ? obs.ipQuality : (saved.quality || obs.ipQuality || null);
+      return {
+        ...saved,
+        ...(nextCountry ? {country:nextCountry} : {}),
+        ...(nextQuality ? {quality:nextQuality} : {}),
+        ...(fresher && obs.exitAt ? {verifiedAt:new Date(obs.exitAt).toISOString()} : {})
+      };
+    };
+    const payload={...card,filteredNodeCount:filtered_node_count ?? card.node_count,regions,latestReport:latestRows[0] ?? null,providerRetest:providerRetest ? retestSummary : null,sampleLimit:detailReporterLimit,nodes:safeNodes.map(nodeId=>{
+      const obs=usersByNode.get(nodeId);
+      return {
+        id:nodeId,provider:provider_nodes?.[nodeId] ?? null,providerRetest:retestedNodes?.[nodeId] ?? null,
+        usage:obs ? {id:obs.id,total:obs.total,passed:obs.passed,delay:obs.delay} : null,
+        exitRegion:mergedExitFor(nodeId)
+      };
+    })};
     await cache.set(cacheKey,JSON.stringify(payload),{EX:15}).catch(()=>{});
     return payload;
   }
@@ -1238,6 +1405,7 @@ export async function startServer(options={}) {
       if (Date.now()-lastCleanupAt>=3600000) {
         const rep=await db.query("DELETE FROM usage_reports WHERE tested_at < now() - interval '7 days'");
         cleanedReports=rep.rowCount || 0;
+        await db.query("DELETE FROM node_reports WHERE tested_at < now() - interval '7 days'");
         await db.query('DELETE FROM email_codes WHERE expires_at < now()');
         await db.query('DELETE FROM sessions WHERE expires_at < now()');
         await db.query("DELETE FROM pull_stats_hourly WHERE hour < now() - interval '72 hours'");
@@ -1313,13 +1481,18 @@ export async function startServer(options={}) {
 
     const profile=await loadProfile(subscription.profile_id,subscription.owner_id);
     const fmt=exportFormat==='v2ray' ? 'v2ray' : 'clash';
-    const cacheKey=key('export-v3',fmt,hash(JSON.stringify([subscription.id,subscription.updated_at,profile.id,profile.updatedAt,
+    const cacheKey=key(forExport ? 'export-v3' : 'sel-v1',forExport ? fmt : 'json',hash(JSON.stringify([subscription.id,subscription.updated_at,profile.id,profile.updatedAt,
       rows.map(row=>[row.id,row.version,row.available]).sort()
     ])).toString('hex'));
     if (forExport) {
       const cached=await cache.get(cacheKey).catch(()=>null);
       if (cached) return JSON.parse(cached);
       const flight=inFlightExports.get(cacheKey);
+      if (flight) return flight;
+    } else {
+      const cached=await cache.get(cacheKey).catch(()=>null);
+      if (cached) return JSON.parse(cached);
+      const flight=inFlightSelections.get(cacheKey);
       if (flight) return flight;
     }
 
@@ -1333,13 +1506,16 @@ export async function startServer(options={}) {
         }).catch(()=>{});
       }
       if (!forExport) {
-        return {
+        const out={
           sources:resolved.sources,
           profileId:profile.id,
           available:resolved.nodes.length,
           prunedCount:resolved.prunedCount,
           updatedCount:resolved.updatedCount
         };
+        const serialized=JSON.stringify(out);
+        if (serialized.length<2*1024*1024) await cache.set(cacheKey,serialized,{EX:60}).catch(()=>{});
+        return out;
       }
       let rawPlain;
       let skipped=0;
@@ -1357,15 +1533,35 @@ export async function startServer(options={}) {
       return out;
     };
 
-    if (!forExport) return compute();
     const task=compute();
-    inFlightExports.set(cacheKey,task);
+    const map=forExport ? inFlightExports : inFlightSelections;
+    map.set(cacheKey,task);
     try { return await task; }
-    finally { inFlightExports.delete(cacheKey); }
+    finally { map.delete(cacheKey); }
+  }
+
+  async function listCatalogCountries(user) {
+    const {rows:[privAccess]}=await db.query(
+      `SELECT (EXISTS(SELECT 1 FROM sources WHERE owner_id=$1 AND is_private AND enabled)
+         OR EXISTS(SELECT 1 FROM source_shares WHERE account_id=$1)) AS ok`,[user.id]
+    );
+    const scope=privAccess?.ok ? String(user.id) : 'public';
+    const epoch=await get('catalog-revision') || '0';
+    const ck=key('catalog-countries',epoch,scope);
+    const cached=await cache.get(ck).catch(()=>null);
+    if (cached) return JSON.parse(cached);
+    const {rows}=await db.query(`SELECT c AS code,count(*)::int AS count
+      FROM sources s JOIN accounts a ON a.id=s.owner_id, unnest(s.exit_countries) AS c
+      WHERE s.enabled AND a.enabled
+        AND (NOT s.is_private OR s.owner_id=$1::bigint OR EXISTS(
+          SELECT 1 FROM source_shares sh WHERE sh.source_id=s.id AND sh.account_id=$1::bigint))
+      GROUP BY 1 ORDER BY 2 DESC, 1 ASC`,[user.id]);
+    await cache.set(ck,JSON.stringify(rows),{EX:30}).catch(()=>{});
+    return rows;
   }
 
   const adminHandler=createAdminHandlers({
-    db,dataKey,handleOAuth,oauthOrigin,bodyOf,send,publicStats,loadSmtpConfig,loadSiteSettings,
+    db,dataKey,cache,key,handleOAuth,oauthOrigin,bodyOf,send,publicStats,loadSmtpConfig,loadSiteSettings,
     loadClientRelease,normalizeClientRelease,saveClientRelease,buildReleasePayload,
     syncGithubReleaseNow,streamUploadBinary,uploadToR2,resolveDesktopBinary,localBinaryMeta,
     loadParsedSourceNodes,loadCurrentSourcesForSubscription,loadProfile,unpackSourceBody,
@@ -1379,57 +1575,80 @@ export async function startServer(options={}) {
     const path=url.pathname;
     if ((serveWeb || path==='/portal.css') && method==='GET' && Object.hasOwn(webFiles,path)) {
       const [file,contentType]=webFiles[path];
-      const raw=await readFile(new URL('../ui/'+file,import.meta.url));
-      const etag=`"${hash(raw).toString('hex').slice(0,20)}"`;
-      const baseHeaders={'Content-Type':contentType,'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','ETag':etag,'Vary':'Accept-Encoding'};
-      if (req.headers['if-none-match']===etag) {
+      const fileUrl=new URL('../ui/'+file,import.meta.url);
+      const info=await stat(fileUrl);
+      let entry=webFileCache.get(path);
+      if (!entry || entry.mtimeMs!==info.mtimeMs || entry.size!==info.size) {
+        const raw=await readFile(fileUrl);
+        const etag=`"${hash(raw).toString('hex').slice(0,20)}"`;
+        const canGzip=raw.length>=1024 && /^(text\/|image\/svg)/.test(contentType);
+        const gz=canGzip ? await zip(raw) : null;
+        entry={mtimeMs:info.mtimeMs,size:info.size,raw,gz,etag};
+        webFileCache.set(path,entry);
+      }
+      const isHtml=contentType.startsWith('text/html');
+      const cacheControl=isHtml ? 'public, max-age=0, must-revalidate' : 'public, max-age=3600, stale-while-revalidate=86400';
+      const baseHeaders={'Content-Type':contentType,'Cache-Control':cacheControl,'X-Content-Type-Options':'nosniff','ETag':entry.etag,'Vary':'Accept-Encoding'};
+      if (req.headers['if-none-match']===entry.etag) {
         res.writeHead(304,baseHeaders);
         return res.end();
       }
-      if (raw.length>=1024 && acceptsGzip(req) && /^(text\/|image\/svg)/.test(contentType)) {
-        const gz=await zip(raw);
-        res.writeHead(200,{...baseHeaders,'Content-Encoding':'gzip','Content-Length':gz.length});
-        return res.end(gz);
+      if (entry.gz && acceptsGzip(req)) {
+        res.writeHead(200,{...baseHeaders,'Content-Encoding':'gzip','Content-Length':entry.gz.length});
+        return res.end(entry.gz);
       }
-      res.writeHead(200,{...baseHeaders,'Content-Length':raw.length});
-      return res.end(raw);
+      res.writeHead(200,{...baseHeaders,'Content-Length':entry.raw.length});
+      return res.end(entry.raw);
     }
     const avatarMatch=path.match(/^\/api\/avatars\/([1-9]\d{0,17})$/);
     if (avatarMatch && ['GET','HEAD'].includes(method)) {
       const accountId=avatarMatch[1];
-      const {rows:[row]}=await db.query('SELECT avatar_bytes,avatar_mime,avatar_version,avatar FROM accounts WHERE id=$1 AND enabled',[accountId]);
-      if (!row) throw new HttpError(404,'头像不存在');
-      let bytes=row.avatar_bytes;
-      let mime=row.avatar_mime || 'image/png';
-      if (!bytes && row.avatar) {
-        const legacy=decodeLegacyDataAvatar(row.avatar);
-        if (legacy) { bytes=legacy.bytes; mime=legacy.mime; }
+      let cachedAv=avatarCache.get(accountId);
+      if (cachedAv) {
+        avatarCache.delete(accountId);
+        avatarCache.set(accountId,cachedAv);
+      } else {
+        const {rows:[row]}=await db.query('SELECT avatar_bytes,avatar_mime,avatar_version,avatar FROM accounts WHERE id=$1 AND enabled',[accountId]);
+        if (!row) throw new HttpError(404,'头像不存在');
+        let bytes=row.avatar_bytes;
+        let mime=row.avatar_mime || 'image/png';
+        if (!bytes && row.avatar) {
+          const legacy=decodeLegacyDataAvatar(row.avatar);
+          if (legacy) { bytes=legacy.bytes; mime=legacy.mime; }
+        }
+        if (!bytes?.length) throw new HttpError(404,'头像不存在');
+        const etag=`"av-${accountId}-${Math.max(1,Number(row.avatar_version || 1))}"`;
+        cachedAv={bytes,mime,etag};
+        putAvatarCache(accountId,cachedAv);
       }
-      if (!bytes?.length) throw new HttpError(404,'头像不存在');
-      const etag=`"av-${accountId}-${Math.max(1,Number(row.avatar_version || 1))}"`;
+      const isVersioned=url.searchParams.has('v');
       const headers={
-        'Content-Type':mime,
-        'ETag':etag,
-        'Cache-Control':'public, max-age=86400',
+        'Content-Type':cachedAv.mime,
+        'ETag':cachedAv.etag,
+        'Cache-Control':isVersioned ? 'public, max-age=604800, immutable' : 'public, max-age=86400',
         'X-Content-Type-Options':'nosniff',
         'Cross-Origin-Resource-Policy':'cross-origin',
         'Access-Control-Allow-Origin':'*',
-        'Content-Length':bytes.length
+        'Content-Length':cachedAv.bytes.length
       };
-      if (req.headers['if-none-match']===etag) {
+      if (req.headers['if-none-match']===cachedAv.etag) {
         res.writeHead(304,headers);
         return res.end();
       }
       res.writeHead(200,headers);
       if (method==='HEAD') return res.end();
-      return res.end(bytes);
+      return res.end(cachedAv.bytes);
     }
     if (path==='/healthz' && method==='GET') {
       await db.query('SELECT 1'); await cache.ping();
       return send(res,200,{ok:true});
     }
     if (path==='/api/public/stats' && method==='GET') {
-      return send(res,200,await publicStats());
+      const data=await publicStats();
+      const etag=`"${hash(JSON.stringify(data)).toString('hex').slice(0,20)}"`;
+      const headers={'Cache-Control':'public, max-age=0, must-revalidate','ETag':etag};
+      if (req.headers['if-none-match']===etag) return send(res,304,null,headers);
+      return send(res,200,data,headers);
     }
     if (path==='/api/public/sources' && method==='GET') {
       const page=Math.max(1,Number.parseInt(url.searchParams.get('page') || '1',10) || 1);
@@ -1441,7 +1660,7 @@ export async function startServer(options={}) {
       const epoch=await get('catalog-revision') || '0';
       const cacheKey=key('public-sources-v2',epoch,page,pageSize,country || 'all',hash(searchQ).toString('hex').slice(0,12));
       const cached=await cache.get(cacheKey).catch(()=>null);
-      if (cached) return send(res,200,JSON.parse(cached));
+      if (cached) return send(res,200,JSON.parse(cached),{'Cache-Control':'public, max-age=15, stale-while-revalidate=60'});
 
       const where=[
         's.enabled',
@@ -1455,7 +1674,9 @@ export async function startServer(options={}) {
       ];
       const availabilityScoreSql=`CASE
         WHEN s.rank_version=s.version AND s.rank_tested_at>now()-interval '${testWindow} days' THEN s.rank_score
-        WHEN s.provider_version=s.version AND s.provider_total>0 THEN (7500::bigint*s.provider_passed/s.provider_total)::int
+        WHEN s.provider_version=s.version AND s.provider_total>0 THEN
+          round(7500.0 * (s.provider_passed::double precision / s.provider_total::double precision)
+            * (0.55 + 0.45 * LEAST(1.0, ln(1.0 + GREATEST(0.0, s.provider_passed::double precision)) / ln(61.0))))::int
         ELSE 0 END`;
       const params=[];
       const add=v=>{ params.push(v); return `$${params.length}`; };
@@ -1498,7 +1719,7 @@ export async function startServer(options={}) {
       }));
       const payload={items,total,page,pageSize};
       await cache.set(cacheKey,JSON.stringify(payload),{EX:30}).catch(()=>{});
-      return send(res,200,payload);
+      return send(res,200,payload,{'Cache-Control':'public, max-age=15, stale-while-revalidate=60'});
     }
     const pubSourceNodesMatch=path.match(/^\/api\/public\/sources\/([a-f0-9-]+)\/nodes$/);
     if (pubSourceNodesMatch && uuid.test(pubSourceNodesMatch[1]) && method==='GET') {
@@ -1511,7 +1732,7 @@ export async function startServer(options={}) {
       const epoch=await get('catalog-revision') || '0';
       const cacheKey=key('pub-src-nodes',epoch,sourceId,page,pageSize,country || 'all',hash(searchQ).toString('hex').slice(0,12));
       const cached=await cache.get(cacheKey).catch(()=>null);
-      if (cached) return send(res,200,JSON.parse(cached));
+      if (cached) return send(res,200,JSON.parse(cached),{'Cache-Control':'public, max-age=15, stale-while-revalidate=60'});
 
       const [{rows:[src]},{rows:reports}]=await Promise.all([
         db.query(`SELECT s.id,s.title,s.kind,s.version,s.node_count AS "nodeCount",
@@ -1554,20 +1775,34 @@ export async function startServer(options={}) {
       });
       const totalNodes=filtered.length;
       const start=(page-1)*pageSize;
-      const nodes=filtered.slice(start,start+pageSize).map(n=>{
+      const pageItems=filtered.slice(start,start+pageSize);
+      const pageNodeIds=pageItems.map(n=>n.id);
+      const crossMap=new Map();
+      if (pageNodeIds.length) {
+        const {rows:crossRows}=await db.query(`SELECT node_id AS id,
+          count(*)::int AS samples,
+          count(*) FILTER (WHERE outcome='pass')::int AS passed,
+          round(avg(delay) FILTER (WHERE outcome='pass' AND delay IS NOT NULL))::int AS "avgDelay",
+          (array_agg(exit_country ORDER BY tested_at DESC) FILTER (WHERE exit_country IS NOT NULL))[1] AS "exitCountry"
+          FROM node_reports
+          WHERE node_id = ANY($1::text[]) AND account_id <> $2 AND tested_at > now() - interval '${testWindow} days'
+          GROUP BY node_id`,[pageNodeIds,src.ownerId]);
+        for (const cr of crossRows) crossMap.set(cr.id,cr);
+      }
+      const nodes=pageItems.map(n=>{
         const pInfo=src.providerVersion===src.version ? src.providerNodes?.[n.id] : null;
         const pDelay=pInfo?.outcome==='pass'
           ? (Number.isFinite(pInfo.delay) ? Math.round(pInfo.delay) : (Number.isFinite(pInfo.delayMs) ? Math.round(pInfo.delayMs) : null))
           : null;
-        const uInfo=nodeStats.get(n.id);
+        const uInfo=crossMap.get(n.id) || nodeStats.get(n.id);
         return {
           id:n.id,
           name:n.name || n.config?.name || '未命名节点',
           type:n.config?.type || 'unknown',
-          exitCountry:n.exitCountry || null,
+          exitCountry:n.exitCountry || uInfo?.exitCountry || null,
           providerPassed:pInfo ? pInfo.outcome==='pass' : null,
           providerDelay:pDelay,
-          userAvgDelay:uInfo?.delayCount ? Math.round(uInfo.delaySum/uInfo.delayCount) : null,
+          userAvgDelay:uInfo?.avgDelay ?? (uInfo?.delayCount ? Math.round(uInfo.delaySum/uInfo.delayCount) : null),
           userSamples:uInfo?.samples || 0,
           userPassRate:uInfo?.samples ? Math.round((uInfo.passed/uInfo.samples)*100) : null
         };
@@ -1595,7 +1830,7 @@ export async function startServer(options={}) {
         pageSize
       };
       await cache.set(cacheKey,JSON.stringify(payload),{EX:30}).catch(()=>{});
-      return send(res,200,payload);
+      return send(res,200,payload,{'Cache-Control':'public, max-age=15, stale-while-revalidate=60'});
     }
     if (path==='/api/auth/options' && method==='GET') {
       const [site,smtp,providers]=await Promise.all([loadSiteSettings(),loadSmtpConfig(),handleOAuth.getRuntime().then(r=>Object.keys(r).filter(k=>r[k]?.enabled && r[k]?.id && r[k]?.secret))]);
@@ -1833,14 +2068,19 @@ export async function startServer(options={}) {
       } else {
         await db.query('UPDATE accounts SET avatar=NULL,avatar_bytes=NULL,avatar_mime=NULL,avatar_version=0 WHERE id=$1',[user.id]);
       }
+      if (avatarCache.has(String(user.id))) {
+        avatarCacheBytes -= avatarCache.get(String(user.id)).bytes.length;
+        avatarCache.delete(String(user.id));
+      }
       await invalidate();
       return send(res,200,{avatar:nextUrl});
     }
     if (path==='/api/me' && method==='GET') return send(res,200,user);
     if (path==='/api/bootstrap' && method==='GET') {
-      const [siteCfg,catalog,subsRes,profilesRes,favsRes]=await Promise.all([
+      const [siteCfg,catalog,catalogCountries,subsRes,profilesRes,favsRes]=await Promise.all([
         loadSiteSettings(),
         listSources(new URL('http://localhost/api/catalog?mine=0'),user),
+        listCatalogCountries(user),
         db.query('SELECT id,title,token,updated_at,last_pulled_at,source_ids,followed_source_ids,source_versions,profile_id FROM subscriptions WHERE owner_id=$1 ORDER BY updated_at DESC LIMIT 200',[user.id]),
         db.query(`SELECT id,settings->>'name' AS name,updated_at AS "updatedAt" FROM rule_profiles WHERE owner_id=$1 ORDER BY updated_at DESC`,[user.id]),
         db.query('SELECT provider_id FROM provider_favorites WHERE owner_id=$1',[user.id])
@@ -1849,6 +2089,7 @@ export async function startServer(options={}) {
       return send(res,200,{
         user,
         catalog,
+        catalogCountries,
         subscriptions:{items:subsRes.rows.map(row=>serializeSubscription(row,subOrigins))},
         ruleProfiles:{items:[{id:0,name:officialProfile.name,readonly:true},...profilesRes.rows]},
         favoriteProviderIds:favsRes.rows.map(r=>String(r.provider_id)),
@@ -1859,6 +2100,7 @@ export async function startServer(options={}) {
       await db.query('DELETE FROM sessions WHERE token_hash=$1',[hash(req.headers.authorization.slice(7))]);
       return send(res,204);
     }
+    if (path==='/api/catalog/countries' && method==='GET') return send(res,200,{items:await listCatalogCountries(user)});
     if (path==='/api/catalog' && method==='GET') return send(res,200,await listSources(url,user));
     if (path==='/api/test-ticket' && method==='POST') {
       const input=await bodyOf(req);
@@ -1905,6 +2147,8 @@ export async function startServer(options={}) {
         : await db.query(`INSERT INTO sources(id,owner_id,title,kind,upstream_url,body,fingerprints,node_count,provider_passed,provider_total,provider_country,provider_nodes,max_users,filter_keywords,quota,exit_regions,exit_countries,is_private,provider_tested_at,next_refresh_at,rank_score,rank_version,rank_tested_at)
           VALUES($1,$2,$3,$4,$5,$6,$7::text[],cardinality($7::text[]),$8,$9,$10,$11,$12,$13,$14,$15,$16::text[],$17::boolean,now(),CASE WHEN $4='url' THEN now()+interval '8 hours' ELSE NULL END,round(7500.0*$8::integer/GREATEST(1,$9::integer))::int,1,now()) RETURNING id,version,enabled,is_private AS "isPrivate"`,[...args,extractExitCountries(results.exits),isPrivate]);
       if (!write.rowCount) throw new HttpError(409,'来源已变更，请重试');
+      await upsertNodeReports(db,user.id,results.samples,results.exits).catch(()=>{});
+      await db.query(recomputeSourceRank,[write.rows[0].id,write.rows[0].version]).catch(()=>{});
       evictSourceNodeCache(write.rows[0].id);
       await invalidate();
       return send(res,existing ? 200:201,write.rows[0]);
@@ -2045,26 +2289,35 @@ export async function startServer(options={}) {
             throw new HttpError(409,'来源已更新，请拉取新版再测');
           }
           const observed=Object.fromEntries(Object.entries(exits).map(([key,value])=>[key,{...value,method:own?'desktop-egress':'community-egress'}]));
-          if (Object.keys(observed).length) exitUpdated=(await client.query(`UPDATE sources SET exit_regions=exit_regions || coalesce((
-            SELECT jsonb_object_agg(k,
-              CASE WHEN old IS NULL THEN v
-                WHEN $3::boolean AND v->>'country' IS NOT NULL AND old->>'country' IS NOT NULL AND v->>'country'<>old->>'country' THEN v
-                ELSE (CASE WHEN $3::boolean OR old->>'method'='community-egress' THEN old || v ELSE v || old END)
-                  || CASE
-                      WHEN v->'quality' IS NOT NULL AND (v->'quality'->>'network' IS DISTINCT FROM old->'quality'->>'network'
-                        OR (v->'quality' ? 'qualityScore' AND ($3::boolean OR NOT coalesce(old->'quality' ? 'qualityScore',false) OR old->>'method'='community-egress'
-                            OR (v->'quality'->>'qualityScore') IS DISTINCT FROM (old->'quality'->>'qualityScore'))))
-                        THEN jsonb_build_object('quality',v->'quality','verifiedAt',coalesce(v->>'verifiedAt',old->>'verifiedAt'))
-                      WHEN old->'quality' IS NOT NULL THEN jsonb_build_object('quality',old->'quality')
-                      ELSE '{}'::jsonb
-                     END
-              END
-            ) FROM jsonb_each($2::jsonb) AS t(k,v)
-            CROSS JOIN LATERAL (SELECT exit_regions->k AS old) AS saved
-          ),'{}'::jsonb),
-          exit_countries=ARRAY(
-            SELECT DISTINCT c FROM unnest(exit_countries || $4::text[]) AS c ORDER BY c
-          ) WHERE id=$1`,[id,JSON.stringify(observed),own,extractExitCountries(observed)])).rowCount>0;
+          if (Object.keys(observed).length) exitUpdated=(await client.query(`WITH next_exits AS (
+            SELECT coalesce(exit_regions,'{}'::jsonb) || coalesce((
+              SELECT jsonb_object_agg(k,
+                CASE WHEN old IS NULL THEN v
+                  ELSE (old || v)
+                    || CASE
+                        WHEN v->'quality' IS NOT NULL AND (
+                          old->'quality' IS NULL
+                          OR (v->'quality'->>'network') IS DISTINCT FROM (old->'quality'->>'network')
+                          OR (v->'quality'->>'qualityScore') IS DISTINCT FROM (old->'quality'->>'qualityScore')
+                          OR (v->'quality'->>'riskScore') IS DISTINCT FROM (old->'quality'->>'riskScore')
+                        ) THEN jsonb_build_object('quality',v->'quality','verifiedAt',coalesce(v->>'verifiedAt',old->>'verifiedAt'))
+                        WHEN old->'quality' IS NOT NULL THEN jsonb_build_object('quality',old->'quality')
+                        ELSE '{}'::jsonb
+                       END
+                END
+              ) FROM jsonb_each($2::jsonb) AS t(k,v)
+              CROSS JOIN LATERAL (SELECT exit_regions->k AS old) AS saved
+            ),'{}'::jsonb) AS regions
+            FROM sources WHERE id=$1
+          )
+          UPDATE sources s SET
+            exit_regions=nx.regions,
+            exit_countries=coalesce((
+              SELECT array_agg(DISTINCT upper(e.value->>'country') ORDER BY upper(e.value->>'country'))
+              FROM jsonb_each(nx.regions) e
+              WHERE (e.value->>'country') ~ '^[A-Za-z]{2}$' AND upper(e.value->>'country') NOT IN ('XX','ZZ')
+            ),'{}'::text[])
+          FROM next_exits nx WHERE s.id=$1`,[id,JSON.stringify(observed)])).rowCount>0;
           await client.query(`INSERT INTO usage_reports AS previous(source_id,account_id,source_version,passed,failed,tested_at,country,node_results)
            VALUES($1,$2,$3,$4,$5,now(),$6,$7) ON CONFLICT(source_id,account_id) DO UPDATE SET
            source_version=excluded.source_version,tested_at=excluded.tested_at,country=excluded.country,
@@ -2075,6 +2328,7 @@ export async function startServer(options={}) {
            node_results=CASE WHEN previous.source_version=excluded.source_version THEN previous.node_results || excluded.node_results ELSE excluded.node_results END
            WHERE previous.source_version<=excluded.source_version`,
            [id,user.id,source.version,results.passed,results.failed,ticket.country,JSON.stringify(samples)]);
+          await upsertNodeReports(client,user.id,samples,exits);
           if (own) providerUpdated=(await client.query(syncProviderRetest,[id])).rowCount>0;
           await client.query(recomputeSourceRank,[id,source.version]);
           await client.query('COMMIT');
@@ -2230,8 +2484,19 @@ export async function startServer(options={}) {
         const fmt=url.searchParams.get('format')==='v2ray' ? 'v2ray' : 'clash';
         const state=await compositionState(record,true,fmt);
         const bodyBuf=typeof state.body==='string' ? Buffer.from(state.body,'base64') : state.body;
-        res.writeHead(200,{'Content-Type':fmt==='v2ray' ? 'text/plain; charset=utf-8' : 'text/yaml; charset=utf-8','Cache-Control':'private, no-store'});
-        return res.end(await unzip(bodyBuf));
+        const yamlHeaders={
+          'Content-Type':fmt==='v2ray' ? 'text/plain; charset=utf-8' : 'text/yaml; charset=utf-8',
+          'Cache-Control':'private, no-cache',
+          'Vary':'Accept-Encoding',
+          ...(state.etag && {'ETag':state.etag})
+        };
+        if (state.etag && req.headers['if-none-match']===state.etag) {
+          res.writeHead(304,yamlHeaders);
+          return res.end();
+        }
+        const compressed=acceptsGzip(req);
+        res.writeHead(200,{...yamlHeaders,...(compressed && {'Content-Encoding':'gzip','Content-Length':bodyBuf.length})});
+        return res.end(compressed ? bodyBuf : await unzip(bodyBuf));
       }
       if (action) throw new HttpError(404,'接口不存在');
       if (method==='GET' && !id) {
@@ -2239,7 +2504,14 @@ export async function startServer(options={}) {
         return send(res,200,{items:rows.map(row=>serializeSubscription(row,subOrigins))});
       }
       if (method==='DELETE' && id) {
-        if (!(await db.query('DELETE FROM subscriptions WHERE id=$1 AND owner_id=$2',[id,user.id])).rowCount) throw new HttpError(404,'订阅不存在');
+        const {rows:[deleted]}=await db.query('DELETE FROM subscriptions WHERE id=$1 AND owner_id=$2 RETURNING source_ids,source_versions',[id,user.id]);
+        if (!deleted) throw new HttpError(404,'订阅不存在');
+        if (Array.isArray(deleted.source_ids)) {
+          for (let i=0;i<deleted.source_ids.length;i++) {
+            const sid=deleted.source_ids[i], sver=deleted.source_versions?.[i];
+            if (sid && sver) void db.query(recomputeSourceRank,[sid,sver]).catch(()=>{});
+          }
+        }
         await invalidate();
         return send(res,204);
       }
@@ -2342,8 +2614,14 @@ export async function startServer(options={}) {
           if (previewYaml) {
             const yaml=renderProfile(resolveSelections(selections,currentForRebase).nodes,profile);
             await client.query('COMMIT');
-            res.writeHead(200,{'Content-Type':'text/yaml; charset=utf-8','Cache-Control':'private, no-store'});
-            return res.end(yaml);
+            const raw=Buffer.from(yaml,'utf8');
+            if (raw.length>=1024 && acceptsGzip(req)) {
+              const gz=await zip(raw);
+              res.writeHead(200,{'Content-Type':'text/yaml; charset=utf-8','Cache-Control':'private, no-store','Content-Encoding':'gzip','Vary':'Accept-Encoding','Content-Length':gz.length});
+              return res.end(gz);
+            }
+            res.writeHead(200,{'Content-Type':'text/yaml; charset=utf-8','Cache-Control':'private, no-store','Content-Length':raw.length});
+            return res.end(raw);
           }
           const packed=await zip('');
           const params=[id ?? randomUUID(),user.id,title,packed,selections.map(s=>s.id),selections.map(s=>s.version),JSON.stringify(selections),profileId,[...new Set(followedSourceIds)]];
@@ -2353,6 +2631,9 @@ export async function startServer(options={}) {
             : await client.query(`INSERT INTO subscriptions(id,owner_id,title,body,source_ids,source_versions,selected_sources,profile_id,followed_source_ids,token,last_pulled_at)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now()) RETURNING id,title,token,updated_at,last_pulled_at,followed_source_ids`,[...params,tempToken()]);
           await client.query('COMMIT');
+          for (const sel of selections) {
+            void db.query(recomputeSourceRank,[sel.id,sel.version]).catch(()=>{});
+          }
           await invalidate();
           const row=result.rows[0];
           return send(res,id ? 200:201,serializeSubscription(row,subOrigins));

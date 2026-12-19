@@ -356,6 +356,11 @@ async fn mcii_source_options(state: State<'_, AppState>) -> Result<Value, String
 }
 
 #[tauri::command]
+async fn mcii_catalog_countries(state: State<'_, AppState>) -> Result<Value, String> {
+    api_json(&state, Method::GET, "/api/catalog/countries", None).await
+}
+
+#[tauri::command]
 async fn mcii_providers(
     state: State<'_, AppState>,
     query: Option<String>,
@@ -467,23 +472,34 @@ async fn mcii_composition_yaml(state: State<'_, AppState>, input: Value) -> Resu
     .await?
     .text()
     .await
-    .map_err(|_| "读取组合失败".into())
+    .map_err(|e| format!("读取组合失败: {e}"))
 }
 
 #[tauri::command]
 async fn mcii_subscription_yaml(state: State<'_, AppState>, id: String) -> Result<String, String> {
     let id = validate_uuid(&id)?;
-    api_request(
-        &state,
-        Method::GET,
-        &format!("/api/subscriptions/{id}/yaml"),
-        None,
-        None,
-    )
-    .await?
-    .text()
-    .await
-    .map_err(|_| "读取组合失败".into())
+    let path = format!("/api/subscriptions/{id}/yaml");
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        match api_request(&state, Method::GET, &path, None, None).await {
+            Ok(resp) => match resp.text().await {
+                Ok(text) => return Ok(text),
+                Err(e) => last_err = format!("读取组合失败: {e}"),
+            },
+            Err(e) => {
+                last_err = e;
+                if attempt == 0 && (last_err.contains("超时") || last_err.contains("连接") || last_err.contains("502") || last_err.contains("503")) {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    continue;
+                }
+                return Err(last_err);
+            }
+        }
+        if attempt == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
+    Err(last_err)
 }
 
 #[tauri::command]
@@ -1509,6 +1525,7 @@ pub fn run() {
             mcii_logout,
             mcii_catalog,
             mcii_source_options,
+            mcii_catalog_countries,
             mcii_providers,
             mcii_provider_favorite,
             mcii_rule_profiles,

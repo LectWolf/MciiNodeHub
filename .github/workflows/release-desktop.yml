@@ -111,12 +111,17 @@ jobs:
             }
           }
           $lines | Out-File -FilePath "dist-release/SHA256SUMS.txt" -Encoding ascii
-          $notes = @(
-            "MCII 节点共享 Windows 桌面端 v${{ steps.ver.outputs.version }}",
-            "",
+          $footer = @(
+            "---",
             "SHA256: $primaryHash",
             "Primary-Asset: $primaryFile"
           ) -join "`n"
+          if (Test-Path "RELEASE_NOTES.md") {
+            $body = (Get-Content -Path "RELEASE_NOTES.md" -Raw -Encoding utf8).Trim()
+            $notes = "$body`n`n$footer"
+          } else {
+            $notes = "MCII 节点共享 Windows 桌面端 v${{ steps.ver.outputs.version }}`n`n$footer"
+          }
           $notes | Out-File -FilePath "dist-release/RELEASE_NOTES.txt" -Encoding utf8
           "primary_hash=$primaryHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "primary_file=$primaryFile" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -127,7 +132,7 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: MCII 节点共享 ${{ steps.ver.outputs.tag }}
           body_path: dist-release/RELEASE_NOTES.txt
-          generate_release_notes: true
+          generate_release_notes: false
           prerelease: ${{ github.event.inputs.prerelease == 'true' }}
           files: |
             dist-release/*.exe

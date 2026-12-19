@@ -276,6 +276,8 @@
             <div class="adm-select" id="users-status" data-value="all"></div>
             <div class="adm-select" id="users-auth-type" data-value="all"></div>
             <div class="adm-select" id="users-oauth" data-value="all"></div>
+            <div class="adm-select" id="users-resource" data-value="all"></div>
+            <div class="adm-select" id="users-sort" data-value="id_desc"></div>
             <button type="button" class="adm-btn adm-btn-ghost" id="users-search-btn">查询</button>
           </div>
 
@@ -322,6 +324,7 @@
             <div class="adm-select" id="sources-status" data-value="all"></div>
             <div class="adm-select" id="sources-kind" data-value="all"></div>
             <div class="adm-select" id="sources-activity" data-value="all"></div>
+            <div class="adm-select" id="sources-sort" data-value="updated_desc"></div>
             <button type="button" class="adm-btn adm-btn-ghost" id="sources-search-btn">查询</button>
           </div>
 
@@ -365,6 +368,8 @@
               <span data-icon-slot="search"></span>
               <input type="text" class="adm-input" id="subs-q" placeholder="搜索订阅名、所属用户或 Token…">
             </div>
+            <div class="adm-select" id="subs-profile" data-value="all"></div>
+            <div class="adm-select" id="subs-sort" data-value="pulled_desc"></div>
             <button type="button" class="adm-btn adm-btn-ghost" id="subs-search-btn">查询</button>
           </div>
 
@@ -376,7 +381,8 @@
                     <th>订阅名称</th>
                     <th>所属用户</th>
                     <th>Token</th>
-                    <th>引用来源</th>
+                    <th>引用来源 / 节点</th>
+                    <th>7日拉取</th>
                     <th>最近拉取时间</th>
                     <th class="is-right">操作</th>
                   </tr>
@@ -494,6 +500,33 @@
                   <span>维护公告提示语</span>
                   <input class="adm-input" name="maintenanceMessage" maxlength="200" placeholder="例如：正在进行数据库维护，预计 10 分钟内恢复">
                 </label>
+
+                <div class="adm-switch-list" style="margin-top:8px;padding-top:16px;border-top:1px solid var(--line);">
+                  <div class="adm-switch-row">
+                    <div>
+                      <strong>首页左上折纸角标（广告位）</strong>
+                      <p class="adm-muted">开启后在门户首屏左上角展示轻量的折纸翻角入口，留空或关闭则完全隐藏。</p>
+                    </div>
+                    <button type="button" class="adm-switch" role="switch" aria-checked="false" data-switch="cornerPromoEnabled" aria-label="启用首页左上折纸角标">
+                      <span class="adm-switch-track"><span class="adm-switch-thumb"></span></span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="adm-form-grid">
+                  <label class="adm-field">
+                    <span>角标文案</span>
+                    <input class="adm-input" name="cornerPromoLabel" maxlength="20" placeholder="例如：关联站点 / 赞助商">
+                  </label>
+                  <label class="adm-field">
+                    <span>悬浮提示说明</span>
+                    <input class="adm-input" name="cornerPromoSublabel" maxlength="48" placeholder="例如：支持本站服务器运行">
+                  </label>
+                  <label class="adm-field" style="grid-column:1 / -1">
+                    <span>跳转链接（http/https）</span>
+                    <input class="adm-input" name="cornerPromoUrl" maxlength="240" placeholder="https://example.com">
+                  </label>
+                </div>
               </form>
 
               <!-- 分类 2：注册与邮件（含 HTML 模板实时预览） -->

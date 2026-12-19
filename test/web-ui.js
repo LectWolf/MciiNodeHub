@@ -201,6 +201,85 @@ test('Server Portal serves product overview, live stats, downloads & interactive
   assert.equal(pubListJson.items[0].title, '日本专线示例');
   assert.equal(pubListJson.items[1].title, '部分可用示例');
 
+  // Verify /api/catalog?sort=popular & /api/catalog/countries count-desc ordering
+  const catCountries = await (await fetch(`${app.url}/api/catalog/countries`, {
+    headers: { Authorization: `Bearer ${token}` }
+  })).json();
+  assert.ok(Array.isArray(catCountries.items) && catCountries.items.length >= 2);
+  for (let i = 1; i < catCountries.items.length; i++) {
+    assert.ok(catCountries.items[i - 1].count >= catCountries.items[i].count);
+  }
+  const popCat = await (await fetch(`${app.url}/api/catalog?mine=0&sort=popular`, {
+    headers: { Authorization: `Bearer ${token}` }
+  })).json();
+  assert.equal(popCat.items[0].title, '已满来源示例');
+  const newestCat = await (await fetch(`${app.url}/api/catalog?mine=0&sort=newest&page=1`, {
+    headers: { Authorization: `Bearer ${token}` }
+  })).json();
+  assert.ok(newestCat.items.length >= 3);
+  for (let i = 1; i < newestCat.items.length; i++) {
+    assert.ok(Date.parse(newestCat.items[i - 1].created_at) >= Date.parse(newestCat.items[i].created_at));
+  }
+
+  // Verify community user exit overwrite & cross-source identical node sharing via node_reports
+  const dupConfigs = [partialConfigs[0]];
+  const dupParsed = normalizeNodes(JSON.stringify(dupConfigs));
+  const dupSig = createHash('sha256').update(JSON.stringify(dupParsed.nodes)).digest('hex');
+  const dupTk = await (await fetch(`${app.url}/api/test-ticket`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'publish', draft: { signature: dupSig, upstream: null } })
+  })).json();
+  const dupPub = await (await fetch(`${app.url}/api/sources`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: '同节点复用示例',
+      configs: dupConfigs,
+      ticket: dupTk.ticket,
+      results: [{ id: dupParsed.nodes[0].id, outcome: 'pass', delay: 90 }]
+    })
+  })).json();
+
+  const partialId = pubListJson.items.find(i => i.title === '部分可用示例').id;
+  const usageTk = await (await fetch(`${app.url}/api/test-ticket`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${subUser.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'usage', sources: [{ id: partialId, version: 1 }] })
+  })).json();
+  const repRes = await fetch(`${app.url}/api/sources/${partialId}/reports`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${subUser.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ticket: usageTk.ticket,
+      results: [{
+        id: partialParsed.nodes[0].id,
+        outcome: 'pass',
+        delay: 77,
+        exitCountry: 'SG',
+        ipQuality: { network: 'residential', qualityScore: 95, riskScore: 5 }
+      }]
+    })
+  });
+  assert.equal(repRes.status, 200);
+  const partialDet = await (await fetch(`${app.url}/api/sources/${partialId}/details?version=1&page=0`, {
+    headers: { Authorization: `Bearer ${subUser.token}` }
+  })).json();
+  assert.equal(partialDet.nodes[0].exitRegion.country, 'SG');
+  assert.equal(partialDet.nodes[0].exitRegion.quality.network, 'residential');
+
+  const dupDet = await (await fetch(`${app.url}/api/sources/${dupPub.id}/details?version=1&page=0`, {
+    headers: { Authorization: `Bearer ${subUser.token}` }
+  })).json();
+  assert.equal(dupDet.nodes[0].usage.passed, 1);
+  assert.equal(dupDet.nodes[0].usage.delay, 77);
+  assert.equal(dupDet.nodes[0].exitRegion.country, 'SG');
+
+  const dupPubNodes = await (await fetch(`${app.url}/api/public/sources/${dupPub.id}/nodes`)).json();
+  assert.equal(dupPubNodes.nodes[0].userSamples, 1);
+  assert.equal(dupPubNodes.nodes[0].userAvgDelay, 77);
+  assert.equal(dupPubNodes.nodes[0].exitCountry, 'SG');
+
   // Verify official rule profile ETag/304 & source-options Cache-Control headers
   const optRes = await fetch(`${app.url}/api/source-options`, { headers: { Authorization: `Bearer ${token}` } });
   assert.equal(optRes.status, 200);
@@ -263,14 +342,26 @@ test('Server Portal serves product overview, live stats, downloads & interactive
   await page.locator('#chart-activity-wrap svg').waitFor({ state: 'visible' });
   await page.locator('#ranking-subs-list').waitFor({ state: 'visible' });
   assert.equal(await page.locator('select, input[type="checkbox"]').count(), 0);
+  await page.locator('#analytics-range [data-range="7d"]').click();
+  await page.locator('#chart-pulls-wrap path.adm-chart-line').first().waitFor({ state: 'attached' });
+  assert.ok((await page.locator('#chart-pulls-wrap path.adm-chart-line').count()) >= 1);
+  await page.locator('#chart-activity-wrap rect.adm-chart-bar').first().waitFor({ state: 'visible' });
   await capture('admin-overview-dark');
 
-  // Switch to Users tab, open create modal & verify backdrop click closes modal
+  // Switch to Users tab, verify resource/sort custom selects & backdrop close
   await page.locator('[data-admin-tab="users"]').click();
+  await page.locator('#users-sort').waitFor({ state: 'visible' });
   await page.locator('#users-create-btn').click();
   await page.locator('#admin-user-modal').waitFor({ state: 'visible' });
   await page.mouse.click(20, 20);
   await page.locator('#admin-user-modal').waitFor({ state: 'hidden' });
+
+  // Verify Sources & Subscriptions custom sort/filter dropdowns
+  await page.locator('[data-admin-tab="sources"]').click();
+  await page.locator('#sources-sort').waitFor({ state: 'visible' });
+  await page.locator('[data-admin-tab="subscriptions"]').click();
+  await page.locator('#subs-profile').waitFor({ state: 'visible' });
+  await page.locator('#subs-sort').waitFor({ state: 'visible' });
 
   // Switch to System Settings dual-pane -> Mail preview iframe
   await page.locator('[data-admin-tab="settings"]').click();
@@ -282,7 +373,41 @@ test('Server Portal serves product overview, live stats, downloads & interactive
   });
   await capture('admin-settings-mail-dark');
 
+  // Verify configurable portal corner promo (enabled via admin settings, never hardcoded) + static cache headers
+  await page.locator('[data-settings-cat="site"]').click();
+  await page.locator('[data-switch="cornerPromoEnabled"]').click();
+  await page.locator('#admin-site-form [name="cornerPromoLabel"]').fill('关联站点');
+  await page.locator('#admin-site-form [name="cornerPromoSublabel"]').fill('支持本站服务器运行');
+  await page.locator('#admin-site-form [name="cornerPromoUrl"]').fill('https://example.com');
+  await page.locator('#admin-site-form button[type="submit"]').click();
+  await page.waitForFunction(() => document.body.textContent.includes('通用与站点设置已保存'));
+
+  const assetRes = await fetch(`${app.url}/portal.css`);
+  assert.match(assetRes.headers.get('cache-control') || '', /max-age=3600/);
+  assert.ok(assetRes.headers.get('etag'));
+  const pubStatsRes = await fetch(`${app.url}/api/public/stats`);
+  assert.match(pubStatsRes.headers.get('cache-control') || '', /must-revalidate/);
+  const pubStatsEtag = pubStatsRes.headers.get('etag');
+  assert.ok(pubStatsEtag);
+  const pubStats304 = await fetch(`${app.url}/api/public/stats`, { headers: { 'If-None-Match': pubStatsEtag } });
+  assert.equal(pubStats304.status, 304);
+  const pubSourcesRes = await fetch(`${app.url}/api/public/sources`);
+  assert.match(pubSourcesRes.headers.get('cache-control') || '', /stale-while-revalidate=60/);
+  const pubStatsJson = await pubStatsRes.json();
+  assert.equal(pubStatsJson.cornerPromo?.label, '关联站点');
+  assert.equal(pubStatsJson.cornerPromo?.url, 'https://example.com/');
+
+  await page.goto(`${app.url}/`, { waitUntil: 'networkidle' });
+  await page.locator('#portal-corner-promo').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#portal-corner-promo-label').textContent(), '关联站点');
+  await capture('portal-corner-promo-dark');
+  await page.locator('#theme-toggle').click();
+  await page.getByRole('menuitemradio', { name: '浅色' }).click();
+  await capture('portal-corner-promo-light');
+
   // Client release upload & Cloudflare R2 pane
+  await page.goto(`${app.url}/admin`, { waitUntil: 'networkidle' });
+  await page.locator('[data-admin-tab="settings"]').click();
   await page.locator('[data-settings-cat="release"]').click();
   await page.locator('#rel-mode-seg [data-dist-mode="cloudflare"]').click();
   await page.locator('#rel-upload-dropzone').waitFor({ state: 'visible' });

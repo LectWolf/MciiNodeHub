@@ -250,6 +250,32 @@
         }
       }
       if (stats.downloads?.android?.note) $('android-note').textContent = stats.downloads.android.note;
+
+      const promoEl = $('portal-corner-promo');
+      const promoLabelEl = $('portal-corner-promo-label');
+      const heroCard = document.querySelector('.hero-card');
+      const promo = stats.cornerPromo;
+      let safePromoUrl = '';
+      if (promo?.url && promo?.label) {
+        try {
+          const u = new URL(promo.url);
+          if ((u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password) {
+            safePromoUrl = u.toString();
+          }
+        } catch {}
+      }
+      if (promoEl && promoLabelEl && safePromoUrl) {
+        promoEl.href = safePromoUrl;
+        promoLabelEl.textContent = promo.label;
+        const tip = promo.sublabel || promo.label;
+        promoEl.title = tip;
+        promoEl.setAttribute('aria-label', tip);
+        promoEl.hidden = false;
+        heroCard?.classList.add('has-corner-promo');
+      } else if (promoEl) {
+        promoEl.hidden = true;
+        heroCard?.classList.remove('has-corner-promo');
+      }
     } catch {}
   }
 

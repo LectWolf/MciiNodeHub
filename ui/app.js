@@ -243,6 +243,9 @@ const state = {
   defaultKeywords: null,
   keywordsMode: 'default', // 'default' | 'custom' | 'empty'
   subscriptions: [],
+  subSelectionCache: new Map(), // subId -> { updatedAt, fetchedAt, data }
+  subYamlCache: new Map(), // subId -> { updatedAt, fetchedAt, yaml }
+  catalogCountries: [], // [{ code, count }]
   mySources: [],
 
   ruleProfiles: [],
@@ -1172,6 +1175,9 @@ function resetWorkspace() {
   state.defaultKeywords = null;
   state.keywordsMode = 'default';
   state.subscriptions = [];
+  state.subSelectionCache.clear();
+  state.subYamlCache.clear();
+  state.catalogCountries = [];
   state.subDetail = null;
   state.proxyGroups = null;
   state.proxyGroupsMode = 'none';
@@ -1213,6 +1219,74 @@ function resetWorkspace() {
   for (const id of ['publish-progress', 'composition-progress']) $(id).hidden = true;
 }
 
+const BOOT_SNAP_PREFIX = 'mcii:bootSnap:v1:';
+const BOOT_SNAP_TTL = 10 * 60 * 1000;
+
+function readBootSnap(userId) {
+  try {
+    const raw = localStorage.getItem(BOOT_SNAP_PREFIX + userId);
+    if (!raw) return null;
+    const snap = JSON.parse(raw);
+    if (!snap || typeof snap.savedAt !== 'number' || Date.now() - snap.savedAt > BOOT_SNAP_TTL) return null;
+    return snap;
+  } catch { return null; }
+}
+
+function writeBootSnap(userId, boot) {
+  try {
+    const snap = {
+      savedAt: Date.now(),
+      catalog: boot?.catalog || null,
+      catalogCountries: Array.isArray(boot?.catalogCountries) ? boot.catalogCountries : [],
+      subscriptions: boot?.subscriptions?.items || [],
+      ruleProfiles: boot?.ruleProfiles?.items || [],
+      favoriteProviderIds: Array.isArray(boot?.favoriteProviderIds) ? boot.favoriteProviderIds : []
+    };
+    localStorage.setItem(BOOT_SNAP_PREFIX + userId, JSON.stringify(snap));
+  } catch {}
+}
+
+function applyBootData(boot) {
+  if (boot?.catalog) {
+    state.cards = boot.catalog.items || [];
+    state.next = boot.catalog.next ?? null;
+    state.discoverPage = boot.catalog.page || 1;
+    state.discoverTotal = boot.catalog.total ?? state.cards.length;
+    state.discoverTotalPages = boot.catalog.totalPages || 1;
+    state.tabFetchedAt.discover = Date.now();
+  }
+  if (Array.isArray(boot?.subscriptions)) {
+    state.subscriptions = boot.subscriptions;
+    state.tabFetchedAt.subscriptions = Date.now();
+  } else if (boot?.subscriptions?.items) {
+    state.subscriptions = boot.subscriptions.items;
+    state.tabFetchedAt.subscriptions = Date.now();
+  }
+  if (Array.isArray(boot?.catalogCountries) && boot.catalogCountries.length) {
+    state.catalogCountries = boot.catalogCountries;
+    discoverCountryPicker.renderGrid();
+  }
+  const rpItems = Array.isArray(boot?.ruleProfiles) ? boot.ruleProfiles : boot?.ruleProfiles?.items;
+  if (Array.isArray(rpItems) && rpItems.length) {
+    state.ruleProfiles = rpItems;
+    state.tabFetchedAt.rulesList = Date.now();
+    const sel = $('save-profile');
+    if (sel) {
+      populateSelect(
+        sel,
+        state.ruleProfiles.map(p => [String(p.id), p.readonly ? `${p.name}（官方只读）` : p.name]),
+        sel.value || state.compose.profileId || '0'
+      );
+    }
+  }
+  if (Array.isArray(boot?.favoriteProviderIds)) {
+    state.favoriteIds = new Set(boot.favoriteProviderIds.map(String));
+  }
+  if (Array.isArray(boot?.defaultFilterKeywords)) {
+    state.defaultKeywords = boot.defaultFilterKeywords;
+  }
+}
+
 async function setUser(user) {
   cleanupTourDemo(true);
   resetLogoutConfirm?.();
@@ -1233,48 +1307,45 @@ async function setUser(user) {
   if (idLabel) idLabel.textContent = user.id ? `ID #${user.id}` : 'ID #—';
   await loadUserSettings();
   let bootstrapped = false;
+  const cachedSnap = readBootSnap(user.id);
+  if (cachedSnap) {
+    applyBootData(cachedSnap);
+    if (state.cards.length) {
+      drawCards();
+      bootstrapped = true;
+    }
+  }
   if (typeof api.bootstrap === 'function') {
     try {
       const boot = await api.bootstrap();
       if (boot?.user) state.user = boot.user;
-      if (boot?.catalog) {
-        state.cards = boot.catalog.items || [];
-        state.next = boot.catalog.next ?? null;
-        state.discoverPage = boot.catalog.page || 1;
-        state.discoverTotal = boot.catalog.total ?? state.cards.length;
-        state.discoverTotalPages = boot.catalog.totalPages || 1;
-        state.tabFetchedAt.discover = Date.now();
-      }
-      if (boot?.subscriptions?.items) {
-        state.subscriptions = boot.subscriptions.items;
-        state.tabFetchedAt.subscriptions = Date.now();
-      }
-      if (boot?.ruleProfiles?.items) {
-        state.ruleProfiles = boot.ruleProfiles.items;
-        state.tabFetchedAt.rulesList = Date.now();
-        const sel = $('save-profile');
-        if (sel) {
-          populateSelect(
-            sel,
-            state.ruleProfiles.map(p => [String(p.id), p.readonly ? `${p.name}（官方只读）` : p.name]),
-            sel.value || state.compose.profileId || '0'
-          );
-        }
-      }
-      if (Array.isArray(boot?.favoriteProviderIds)) {
-        state.favoriteIds = new Set(boot.favoriteProviderIds.map(String));
-      }
-      if (Array.isArray(boot?.defaultFilterKeywords)) {
-        state.defaultKeywords = boot.defaultFilterKeywords;
-      }
+      applyBootData(boot);
+      writeBootSnap(user.id, boot);
       fillAccountAvatar(state.user);
+      if (bootstrapped && state.tab === 'discover') drawCards();
       bootstrapped = true;
     } catch {}
   }
   if (bootstrapped) {
     await Promise.all([showTab('discover', { restoreDiscover: true }), showEngine(), refreshProxyStatus()]);
+    if (!state.catalogCountries.length && typeof api.catalogCountries === 'function') {
+      api.catalogCountries().then(res => {
+        if (Array.isArray(res?.items)) {
+          state.catalogCountries = res.items;
+          discoverCountryPicker.renderGrid();
+        }
+      }).catch(() => {});
+    }
   } else {
     await Promise.all([showTab('discover'), showEngine(), refreshRuleOptions(), refreshProxyStatus()]);
+    if (typeof api.catalogCountries === 'function') {
+      api.catalogCountries().then(res => {
+        if (Array.isArray(res?.items)) {
+          state.catalogCountries = res.items;
+          discoverCountryPicker.renderGrid();
+        }
+      }).catch(() => {});
+    }
   }
   try {
     if (!localStorage.getItem('mcii:tourDone:' + user.id)) {
@@ -1540,6 +1611,7 @@ function bindCountryPicker({
   summaryId,
   getSelected,
   setSelected,
+  getCountries,
   onApply
 }) {
   const root = $(rootId);
@@ -1590,7 +1662,12 @@ function bindCountryPicker({
       grid.append(allTile);
     }
 
-    for (const [code, name] of ALL_FILTER_COUNTRIES) {
+    const list = typeof getCountries === 'function'
+      ? getCountries(selectedSet)
+      : ALL_FILTER_COUNTRIES.map(([code, name]) => ({ code, name, count: null }));
+    for (const item of list) {
+      const code = item.code;
+      const name = item.name || flags.countryLabel(code);
       if (q && !name.toLowerCase().includes(q) && !code.toLowerCase().includes(q)) continue;
       const isSel = selectedSet.has(code);
       const tile = document.createElement('button');
@@ -1599,6 +1676,9 @@ function bindCountryPicker({
       tile.dataset.countryCode = code;
       tile.setAttribute('aria-pressed', String(isSel));
       tile.append(flags.createFlagSvg(code), element('span', name, 'country-tile-name'));
+      if (Number.isFinite(item.count) && item.count > 0) {
+        tile.append(element('span', String(item.count), 'country-tile-count'));
+      }
       if (isSel) {
         const chk = element('span', null, 'country-tile-check');
         chk.append(icons.createIcon('check'));
@@ -1658,6 +1738,21 @@ const discoverCountryPicker = bindCountryPicker({
   summaryId: 'country-picker-summary',
   getSelected: () => state.discoverFilters.countries,
   setSelected: list => { state.discoverFilters.countries = list; },
+  getCountries: selectedSet => {
+    const counts = new Map();
+    for (const item of state.catalogCountries || []) {
+      if (item?.code && Number(item.count) > 0) counts.set(item.code.toUpperCase(), Number(item.count));
+    }
+    if (!counts.size) {
+      return ALL_FILTER_COUNTRIES.map(([code, name]) => ({ code, name, count: null }));
+    }
+    for (const code of selectedSet) {
+      if (!counts.has(code)) counts.set(code, 0);
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([code, count]) => ({ code, name: flags.countryLabel(code), count }));
+  },
   onApply: () => void perform(() => catalog(false))
 });
 
@@ -1673,6 +1768,29 @@ const detailsCountryPicker = bindCountryPicker({
   summaryId: 'details-country-picker-summary',
   getSelected: () => state.detailCountries,
   setSelected: list => { state.detailCountries = list; },
+  getCountries: selectedSet => {
+    const counts = new Map();
+    for (const node of state.detail?.snapshot?.nodes || []) {
+      const code = node?.exitRegion?.country?.toUpperCase();
+      if (code && /^[A-Z]{2}$/.test(code) && code !== 'XX' && code !== 'ZZ') {
+        counts.set(code, (counts.get(code) || 0) + 1);
+      }
+    }
+    const sourceCountries = state.detail?.snapshot?.exit_countries || state.detail?.source?.exit_countries || [];
+    for (const raw of sourceCountries) {
+      const code = String(raw || '').toUpperCase();
+      if (code && /^[A-Z]{2}$/.test(code) && !counts.has(code)) counts.set(code, 0);
+    }
+    if (!counts.size) {
+      return ALL_FILTER_COUNTRIES.map(([code, name]) => ({ code, name, count: null }));
+    }
+    for (const code of selectedSet) {
+      if (!counts.has(code)) counts.set(code, 0);
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([code, count]) => ({ code, name: flags.countryLabel(code), count }));
+  },
   onApply: () => void loadDetailsPage(0)
 });
 
@@ -3490,6 +3608,14 @@ $('save-form').onsubmit = event => {
       profileId,
       sources
     });
+    if (result?.id) {
+      state.subSelectionCache.delete(result.id);
+      state.subYamlCache.delete(result.id);
+    }
+    if (form.existing) {
+      state.subSelectionCache.delete(form.existing);
+      state.subYamlCache.delete(form.existing);
+    }
     await api.copy(result.url);
     state.compose.editingSubId = result.id;
     state.compose.editingSubTitle = result.title;
@@ -4444,6 +4570,8 @@ function renderSubscriptionsCards() {
         });
         if (!ok) return;
         await api.deleteSub(sub.id);
+        state.subSelectionCache.delete(sub.id);
+        state.subYamlCache.delete(sub.id);
         if (state.compose.editingSubId === sub.id) {
           state.compose.editingSubId = null;
           state.compose.editingSubTitle = '';
@@ -4570,6 +4698,8 @@ function closeExportModal() {
 
 async function triggerSubscriptionRefresh(sub) {
   const res = await api.refreshSubscription(sub.id);
+  state.subSelectionCache.delete(sub.id);
+  state.subYamlCache.delete(sub.id);
   const refreshedSub = (await api.subscriptions()).items.find(s => s.id === sub.id) || sub;
   state.subscriptions = state.subscriptions.map(s => s.id === sub.id ? refreshedSub : s);
   renderSubscriptionsCards();
@@ -4651,6 +4781,8 @@ $('export-rotate-url').onclick = async () => {
   resetRotateConfirm();
   try {
     const updated = await api.rotateSubscription(activeExportSub.id);
+    state.subSelectionCache.delete(activeExportSub.id);
+    state.subYamlCache.delete(activeExportSub.id);
     activeExportSub = { ...activeExportSub, ...updated };
     state.subscriptions = state.subscriptions.map(s => s.id === activeExportSub.id ? { ...s, ...updated } : s);
     renderSubscriptionsCards();
@@ -4747,23 +4879,27 @@ async function subscriptions() {
   renderSubscriptionsCards();
 }
 
-async function openSubscriptionDetail(sub) {
-  const data = await api.subscriptionSelection(sub.id);
-  const profName = state.ruleProfiles.find(p => String(p.id) === String(data.profileId ?? sub.profile_id ?? 0))?.name || '官方默认规则';
-  const totalNodes = (data.sources || []).reduce((sum, s) => sum + (s.nodes?.length || 0), 0);
-
-  state.subDetail = {
-    sub,
-    data,
-    sourceFilter: '',
-    filter: '',
-    page: 0,
-    pulledBySource: new Map()
-  };
-
+function renderSubscriptionDetailHeader(sub, data) {
+  const profName = state.ruleProfiles.find(p => String(p.id) === String(data?.profileId ?? sub.profile_id ?? 0))?.name || '官方默认规则';
+  const totalNodes = data ? (data.sources || []).reduce((sum, s) => sum + (s.nodes?.length || 0), 0) : null;
   $('sub-detail-title').textContent = sub.title;
   $('sub-detail-badge').hidden = sub.id !== state.activeSubscriptionId;
-  $('sub-detail-meta').textContent = `${profName} · ${(data.sources || []).length} 个来源 · ${totalNodes} 个节点`;
+  $('sub-detail-meta').textContent = data
+    ? `${profName} · ${(data.sources || []).length} 个来源 · ${totalNodes} 个节点`
+    : `${profName} · 正在加载节点列表…`;
+}
+
+function renderSubDetailSkeleton() {
+  const grid = $('sub-detail-nodes');
+  const wrap = element('div', null, 'skeleton-grid');
+  for (let i = 0; i < 6; i++) wrap.append(element('div', null, 'skeleton-item'));
+  grid.replaceChildren(wrap);
+}
+
+async function openSubscriptionDetail(sub) {
+  const cached = state.subSelectionCache.get(sub.id);
+  const hasFreshCache = Boolean(cached && cached.updatedAt === (sub.updated_at || null) && cached.data);
+
   $('sub-detail-refresh').onclick = () => {
     const btn = $('sub-detail-refresh');
     if (btn.disabled) return;
@@ -4777,7 +4913,48 @@ async function openSubscriptionDetail(sub) {
   $('sub-detail-filter').value = '';
   $('subscriptions-list-wrap').hidden = true;
   $('subscriptions-detail').hidden = false;
+  renderSubscriptionDetailHeader(sub, hasFreshCache ? cached.data : null);
 
+  if (hasFreshCache) {
+    state.subDetail = {
+      sub,
+      data: cached.data,
+      sourceFilter: '',
+      filter: '',
+      page: 0,
+      pulledBySource: new Map()
+    };
+    renderSubscriptionDetail();
+    if (Date.now() - cached.fetchedAt > 30000) {
+      api.subscriptionSelection(sub.id).then(fresh => {
+        state.subSelectionCache.set(sub.id, { updatedAt: sub.updated_at || null, fetchedAt: Date.now(), data: fresh });
+        if (state.subDetail?.sub?.id === sub.id) {
+          state.subDetail.data = fresh;
+          renderSubscriptionDetailHeader(sub, fresh);
+          renderSubscriptionDetail();
+        }
+      }).catch(() => {});
+    }
+    return;
+  }
+
+  state.subDetail = {
+    sub,
+    data: { sources: [], profileId: sub.profile_id ?? 0 },
+    sourceFilter: '',
+    filter: '',
+    page: 0,
+    pulledBySource: new Map()
+  };
+  $('sub-detail-sources').replaceChildren();
+  $('sub-detail-pagination').replaceChildren();
+  renderSubDetailSkeleton();
+
+  const data = await api.subscriptionSelection(sub.id);
+  state.subSelectionCache.set(sub.id, { updatedAt: sub.updated_at || null, fetchedAt: Date.now(), data });
+  if (state.subDetail?.sub?.id !== sub.id) return;
+  state.subDetail.data = data;
+  renderSubscriptionDetailHeader(sub, data);
   renderSubscriptionDetail();
 }
 
@@ -4839,6 +5016,7 @@ function renderSubscriptionDetail() {
     return;
   }
 
+  const frag = document.createDocumentFragment();
   for (const { src, node } of filtered.slice(sd.page * perPage, (sd.page + 1) * perPage)) {
     const nodeId = node.id || node.originalId || '';
     const local = nodeId ? state.results.get(nodeId) : null;
@@ -4862,9 +5040,18 @@ function renderSubscriptionDetail() {
           try {
             let pulled = sd.pulledBySource.get(src.id);
             if (!pulled) {
-              const packet = await api.pull(src.id, null, false);
-              pulled = packet.nodes || [];
-              sd.pulledBySource.set(src.id, pulled);
+              const memPull = state.pullCache.get(src.id);
+              if (memPull && Array.isArray(memPull.nodes)) {
+                pulled = memPull.nodes;
+                sd.pulledBySource.set(src.id, pulled);
+              } else {
+                const packet = await api.pull(src.id, null, false);
+                pulled = packet.nodes || [];
+                sd.pulledBySource.set(src.id, pulled);
+                if (pulled.length) {
+                  state.pullCache.set(src.id, { version: packet.version ?? src.version, etag: packet.etag ?? null, nodes: pulled, fetchedAt: packet.fetchedAt ?? null });
+                }
+              }
             }
             const targetNode = pulled.find(n => n.id === nodeId);
             if (!targetNode) throw new Error('该节点已在来源中更新或下线');
@@ -4928,7 +5115,7 @@ function renderSubscriptionDetail() {
     };
     actions.push(infoBtn);
 
-    grid.append(ui.renderNodeCard({
+    frag.append(ui.renderNodeCard({
       nodeId,
       name: node.name,
       protocol: node.protocol || 'node',
@@ -4940,6 +5127,7 @@ function renderSubscriptionDetail() {
       actions
     }));
   }
+  grid.append(frag);
 
   pagination.renderPagination($('sub-detail-pagination'), {
     current: sd.page + 1,
@@ -5943,6 +6131,134 @@ async function probeUpdateMirrors({ force = false } = {}) {
   }
 }
 
+function appendInlineMarkdown(parent, text) {
+  const tokenRe = /(\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\[[^\]\n]+\]\((https?:\/\/[^\s)]+)\))/g;
+  let last = 0;
+  let m;
+  while ((m = tokenRe.exec(text)) !== null) {
+    if (m.index > last) parent.append(document.createTextNode(text.slice(last, m.index)));
+    const tok = m[0];
+    if (tok.startsWith('**') && tok.endsWith('**')) {
+      const strong = document.createElement('strong');
+      strong.textContent = tok.slice(2, -2);
+      parent.append(strong);
+    } else if (tok.startsWith('*') && tok.endsWith('*')) {
+      const em = document.createElement('em');
+      em.textContent = tok.slice(1, -1);
+      parent.append(em);
+    } else if (tok.startsWith('`') && tok.endsWith('`')) {
+      const code = document.createElement('code');
+      code.className = 'md-code';
+      code.textContent = tok.slice(1, -1);
+      parent.append(code);
+    } else if (tok.startsWith('[') && m[2]) {
+      const closeBracket = tok.indexOf('](');
+      const label = tok.slice(1, closeBracket);
+      let safeHref = '';
+      try {
+        const u = new URL(m[2]);
+        if (u.protocol === 'https:' || u.protocol === 'http:') safeHref = u.toString();
+      } catch {}
+      if (safeHref) {
+        const a = document.createElement('a');
+        a.className = 'md-link';
+        a.href = safeHref;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = label;
+        parent.append(a);
+      } else {
+        parent.append(document.createTextNode(label));
+      }
+    }
+    last = m.index + tok.length;
+  }
+  if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+}
+
+function renderMarkdownNotes(container, rawText) {
+  if (!container) return;
+  const cleaned = String(rawText || '').replace(/\r\n?/g, '\n').split('\n').filter(line => {
+    const t = line.trim();
+    if (/^SHA256:\s*[a-f0-9]{64}$/i.test(t)) return false;
+    if (/^Primary-Asset:\s*/i.test(t)) return false;
+    if (/^\*\*Full Changelog\*\*:/i.test(t)) return false;
+    return true;
+  });
+  while (cleaned.length && (!cleaned[cleaned.length - 1].trim() || /^---+$/.test(cleaned[cleaned.length - 1].trim()))) {
+    cleaned.pop();
+  }
+  const frag = document.createDocumentFragment();
+  let listEl = null;
+  let listTag = '';
+  const flushList = () => {
+    if (listEl) { frag.append(listEl); listEl = null; listTag = ''; }
+  };
+  for (const rawLine of cleaned) {
+    const t = rawLine.trim();
+    if (!t) { flushList(); continue; }
+    if (/^---+$/.test(t)) {
+      flushList();
+      const hr = document.createElement('hr');
+      hr.className = 'md-hr';
+      frag.append(hr);
+      continue;
+    }
+    const hMatch = t.match(/^(#{1,3})\s+(.+)$/);
+    if (hMatch) {
+      flushList();
+      const level = hMatch[1].length;
+      const h = document.createElement(`h${level + 2}`);
+      h.className = `md-h${level}`;
+      appendInlineMarkdown(h, hMatch[2].trim());
+      frag.append(h);
+      continue;
+    }
+    const qMatch = t.match(/^>\s?(.*)$/);
+    if (qMatch) {
+      flushList();
+      const bq = document.createElement('blockquote');
+      bq.className = 'md-quote';
+      appendInlineMarkdown(bq, qMatch[1]);
+      frag.append(bq);
+      continue;
+    }
+    const ulMatch = t.match(/^[-*]\s+(.+)$/);
+    if (ulMatch) {
+      if (listTag !== 'ul') {
+        flushList();
+        listEl = document.createElement('ul');
+        listEl.className = 'md-list';
+        listTag = 'ul';
+      }
+      const li = document.createElement('li');
+      appendInlineMarkdown(li, ulMatch[1]);
+      listEl.append(li);
+      continue;
+    }
+    const olMatch = t.match(/^\d+\.\s+(.+)$/);
+    if (olMatch) {
+      if (listTag !== 'ol') {
+        flushList();
+        listEl = document.createElement('ol');
+        listEl.className = 'md-list is-ordered';
+        listTag = 'ol';
+      }
+      const li = document.createElement('li');
+      appendInlineMarkdown(li, olMatch[1]);
+      listEl.append(li);
+      continue;
+    }
+    flushList();
+    const p = document.createElement('p');
+    p.className = 'md-p';
+    appendInlineMarkdown(p, t);
+    frag.append(p);
+  }
+  flushList();
+  container.replaceChildren(frag);
+}
+
 function renderUpdateReleaseState() {
   const pill = $('update-status-pill');
   const box = $('update-release-box');
@@ -5970,7 +6286,7 @@ function renderUpdateReleaseState() {
     const srcLabel = UPDATE_MIRROR_META[info.sourceUsed]?.name || info.sourceUsed;
     const limitLabel = info.downloadLimitKbps > 0 && info.sourceUsed === 'site' ? `限速 ${info.downloadLimitKbps} KB/s` : '';
     $('update-release-meta').textContent = [sizeLabel, srcLabel, limitLabel].filter(Boolean).join(' · ');
-    $('update-release-notes').textContent = (info.notes || '包含体验改进与问题修复，推荐更新到最新版本。').trim();
+    renderMarkdownNotes($('update-release-notes'), (info.notes || '包含体验改进与问题修复，推荐更新到最新版本。').trim());
     $('update-verify-hint').textContent = info.sha256 ? '已包含 SHA-256 完整性校验，下载后自动替换并重启' : '下载校验可执行文件签名头后自动替换并重启';
     $('update-install-btn').disabled = !info.assetUrl || state.updateInstalling;
     if (navDot) navDot.hidden = false;
@@ -6522,7 +6838,7 @@ function avatarImage(source, fallbackEl) {
   const image=element('img');
   image.alt='';
   image.draggable=false;
-  image.loading='lazy';
+  image.decoding='async';
   image.src=source;
   image.onerror=()=>{
     if (fallbackEl && image.parentNode) {
@@ -6912,10 +7228,22 @@ async function resolveOfflinePreviewContext() {
   }
   const sub = state.subscriptions.find(s => s.id === state.activeSubscriptionId) || state.subscriptions[0] || null;
   if (sub) {
-    const [yaml, sel] = await Promise.all([
-      api.subscriptionYaml(sub.id),
-      api.subscriptionSelection(sub.id)
-    ]);
+    const cachedYaml = state.subYamlCache.get(sub.id);
+    const cachedSel = state.subSelectionCache.get(sub.id);
+    const verMatch = sub.updated_at || null;
+    const yamlPromise = (cachedYaml && cachedYaml.updatedAt === verMatch && cachedYaml.yaml)
+      ? Promise.resolve(cachedYaml.yaml)
+      : api.subscriptionYaml(sub.id).then(y => {
+          state.subYamlCache.set(sub.id, { updatedAt: verMatch, fetchedAt: Date.now(), yaml: y });
+          return y;
+        });
+    const selPromise = (cachedSel && cachedSel.updatedAt === verMatch && cachedSel.data)
+      ? Promise.resolve(cachedSel.data)
+      : api.subscriptionSelection(sub.id).then(d => {
+          state.subSelectionCache.set(sub.id, { updatedAt: verMatch, fetchedAt: Date.now(), data: d });
+          return d;
+        });
+    const [yaml, sel] = await Promise.all([yamlPromise, selPromise]);
     const sources = (sel.sources || [])
       .filter(s => s.status !== 'source_unavailable')
       .map(s => ({

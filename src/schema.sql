@@ -178,3 +178,19 @@ CREATE TABLE IF NOT EXISTS pull_stats_hourly (
   PRIMARY KEY(hour, subscription_id)
 );
 CREATE INDEX IF NOT EXISTS pull_stats_hourly_hour ON pull_stats_hourly(hour DESC);
+
+CREATE TABLE IF NOT EXISTS node_reports (
+  node_id text NOT NULL,
+  account_id bigint NOT NULL REFERENCES accounts ON DELETE CASCADE,
+  outcome text NOT NULL CHECK (outcome IN ('pass','fail','timeout')),
+  delay integer,
+  exit_country text,
+  ip_quality jsonb,
+  tested_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (node_id, account_id)
+);
+CREATE INDEX IF NOT EXISTS node_reports_node_tested ON node_reports(node_id, tested_at DESC);
+CREATE INDEX IF NOT EXISTS node_reports_tested_at ON node_reports(tested_at);
+
+ALTER TABLE sources ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+CREATE INDEX IF NOT EXISTS sources_created ON sources(created_at DESC, id DESC) WHERE enabled;

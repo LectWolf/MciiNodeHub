@@ -54,13 +54,18 @@ function avatarPathFor(account) {
 function extractAvatarUrl(providerKey, user) {
   if (providerKey === 'github') {
     const raw = typeof user.avatar_url === 'string' ? user.avatar_url.trim() : '';
-    return raw.startsWith('https://') ? raw : '';
+    if (!raw.startsWith('https://')) return '';
+    try {
+      const u = new URL(raw);
+      u.searchParams.set('s', '96');
+      return u.toString();
+    } catch { return raw; }
   }
   if (typeof user.avatar_url === 'string' && user.avatar_url.trim().startsWith('https://')) {
     return user.avatar_url.trim();
   }
   if (typeof user.avatar_template === 'string' && user.avatar_template.trim()) {
-    let tpl = user.avatar_template.trim().replaceAll('{size}', '120');
+    let tpl = user.avatar_template.trim().replaceAll('{size}', '96');
     if (tpl.startsWith('/')) tpl = 'https://linux.do' + tpl;
     return tpl.startsWith('https://') ? tpl : '';
   }

@@ -13,6 +13,7 @@ if (!window.mcii && window.__TAURI__?.core?.invoke) {
     me: 'mcii_me',
     logout: 'mcii_logout',
     catalog: 'mcii_catalog',
+    catalogCountries: 'mcii_catalog_countries',
     sourceOptions: 'mcii_source_options',
     providers: 'mcii_providers',
     providerFavorite: 'mcii_provider_favorite',
@@ -97,6 +98,7 @@ if (!window.mcii && window.__TAURI__?.core?.invoke) {
     after: after ?? null,
     filters: cleanCatalogFilters(filters)
   });
+  api.catalogCountries = () => invoke(commands.catalogCountries);
   api.sourceOptions = () => invoke(commands.sourceOptions);
   api.providers = ({ query = '', favorites = false } = {}) => invoke(commands.providers, {
     query: query ? String(query) : null,

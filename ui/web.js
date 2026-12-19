@@ -68,6 +68,7 @@ if (!window.mcii && !window.__TAURI__?.core?.invoke && ['http:', 'https:'].inclu
       }
       return json('/api/catalog?'+params);
     },
+    catalogCountries:()=>json('/api/catalog/countries'),
     sourceOptions:()=>json('/api/source-options'),
     providers:({query='',favorites=false}={})=>json('/api/providers?'+new URLSearchParams({
       q:query || '',

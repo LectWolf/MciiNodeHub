@@ -17,6 +17,13 @@ export const TAKEDOWN_REASONS = Object.freeze([
   { key: 'other', label: '其他原因' }
 ]);
 
+function adminAvatarUrl(id, avatar, avatarVersion) {
+  if (avatarVersion > 0 || avatar) {
+    return `/api/avatars/${id}?v=${Math.max(1, Number(avatarVersion || 1))}`;
+  }
+  return null;
+}
+
 function parsePage(url) {
   const page = Math.max(1, Number.parseInt(url.searchParams.get('page') || '1', 10) || 1);
   const pageSize = Math.min(100, Math.max(5, Number.parseInt(url.searchParams.get('pageSize') || '20', 10) || 20));
@@ -26,6 +33,8 @@ function parsePage(url) {
 export function createAdminHandlers({
   db,
   dataKey,
+  cache,
+  key,
   handleOAuth,
   oauthOrigin,
   bodyOf,
@@ -59,6 +68,15 @@ export function createAdminHandlers({
     if (!user.is_admin) throw new HttpError(403, '仅管理员可访问');
 
     if (path === '/api/admin/overview' && method === 'GET') {
+      const ovKey = cache && key ? key('admin-overview') : null;
+      if (ovKey) {
+        const cached = await cache.get(ovKey).catch(() => null);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          parsed.user = { id: user.id, username: user.username, display_name: user.display_name };
+          return send(res, 200, parsed);
+        }
+      }
       const [{ rows: [accounts] }, { rows: [sources] }, { rows: [subs] }, { rows: [reports] }, { rows: [pulls] }, stats, site, clientRelease] = await Promise.all([
         db.query(`SELECT count(*)::int AS total,
           count(*) FILTER (WHERE enabled)::int AS enabled,
@@ -85,7 +103,7 @@ export function createAdminHandlers({
         loadSiteSettings(),
         loadClientRelease ? loadClientRelease().then(r => maskClientRelease(r)) : Promise.resolve(null)
       ]);
-      return send(res, 200, {
+      const payload = {
         user: { id: user.id, username: user.username, display_name: user.display_name },
         accounts,
         sources,
@@ -96,7 +114,9 @@ export function createAdminHandlers({
         dataEncryption: Boolean(dataKey),
         site,
         clientRelease
-      });
+      };
+      if (ovKey) await cache.set(ovKey, JSON.stringify(payload), { EX: 20 }).catch(() => {});
+      return send(res, 200, payload);
     }
 
     if (path === '/api/admin/analytics' && method === 'GET') {
@@ -106,6 +126,11 @@ export function createAdminHandlers({
         ? rangeParam
         : (daysRaw === 30 ? '30d' : daysRaw === 7 ? '7d' : daysRaw === 14 ? '7d' : '24h');
       const days = range === '30d' ? 30 : range === '7d' ? 7 : 1;
+      const anKey = cache && key ? key('admin-analytics', range) : null;
+      if (anKey) {
+        const cached = await cache.get(anKey).catch(() => null);
+        if (cached) return send(res, 200, JSON.parse(cached));
+      }
 
       const commonQueries = [
         db.query(`SELECT c AS code, count(*)::int AS count
@@ -174,7 +199,7 @@ export function createAdminHandlers({
             ORDER BY coalesce(p.pulls, 0) DESC, sub.last_pulled_at DESC LIMIT 6`),
           ...commonQueries
         ]);
-        return send(res, 200, {
+        const payload = {
           range: '24h',
           days: 1,
           series,
@@ -189,7 +214,9 @@ export function createAdminHandlers({
           },
           topCountries,
           authBreakdown: authRow || { password: 0, oauthOnly: 0, emailOnly: 0 }
-        });
+        };
+        if (anKey) await cache.set(anKey, JSON.stringify(payload), { EX: 30 }).catch(() => {});
+        return send(res, 200, payload);
       }
 
       const [{ rows: series }, { rows: [fmtRow] }, { rows: topSubscriptions }, { rows: topCountries }, { rows: [authRow] }] = await Promise.all([
@@ -252,7 +279,7 @@ export function createAdminHandlers({
           ORDER BY coalesce(p.pulls, 0) DESC, sub.last_pulled_at DESC LIMIT 6`, [days]),
         ...commonQueries
       ]);
-      return send(res, 200, {
+      const payload = {
         range,
         days,
         series,
@@ -267,7 +294,9 @@ export function createAdminHandlers({
         },
         topCountries,
         authBreakdown: authRow || { password: 0, oauthOnly: 0, emailOnly: 0 }
-      });
+      };
+      if (anKey) await cache.set(anKey, JSON.stringify(payload), { EX: 30 }).catch(() => {});
+      return send(res, 200, payload);
     }
 
     if (path === '/api/admin/oauth' && method === 'GET') {
@@ -376,6 +405,23 @@ export function createAdminHandlers({
             nextPublicOrigin = parsedPub;
           }
         }
+        let nextCornerPromoUrl = currentSite.cornerPromoUrl || '';
+        if (input.site.cornerPromoUrl !== undefined) {
+          const rawPromo = String(input.site.cornerPromoUrl ?? '').trim();
+          if (!rawPromo) {
+            nextCornerPromoUrl = '';
+          } else {
+            let parsedPromo = null;
+            try {
+              const u = new URL(rawPromo);
+              if ((u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password && rawPromo.length <= 240) {
+                parsedPromo = u.toString();
+              }
+            } catch {}
+            if (!parsedPromo) throw new HttpError(422, '广告位跳转链接需为合法的 http(s):// 地址');
+            nextCornerPromoUrl = parsedPromo;
+          }
+        }
         const nextSite = {
           siteTitle: typeof input.site.siteTitle === 'string' && input.site.siteTitle.trim() ? input.site.siteTitle.trim().slice(0, 80) : (currentSite.siteTitle || 'MCII 节点共享'),
           siteName: typeof input.site.siteName === 'string' && input.site.siteName.trim() ? input.site.siteName.trim().slice(0, 48) : (currentSite.siteName || 'MCII 节点共享'),
@@ -387,7 +433,11 @@ export function createAdminHandlers({
           maintenanceEnabled: input.site.maintenanceEnabled !== undefined ? Boolean(input.site.maintenanceEnabled) : currentSite.maintenanceEnabled,
           maintenanceMessage: typeof input.site.maintenanceMessage === 'string'
             ? input.site.maintenanceMessage.trim().slice(0, 200)
-            : currentSite.maintenanceMessage
+            : currentSite.maintenanceMessage,
+          cornerPromoEnabled: input.site.cornerPromoEnabled !== undefined ? Boolean(input.site.cornerPromoEnabled) : Boolean(currentSite.cornerPromoEnabled),
+          cornerPromoLabel: input.site.cornerPromoLabel !== undefined ? String(input.site.cornerPromoLabel ?? '').trim().slice(0, 20) : (currentSite.cornerPromoLabel || ''),
+          cornerPromoSublabel: input.site.cornerPromoSublabel !== undefined ? String(input.site.cornerPromoSublabel ?? '').trim().slice(0, 48) : (currentSite.cornerPromoSublabel || ''),
+          cornerPromoUrl: nextCornerPromoUrl
         };
         await db.query(
           `INSERT INTO app_settings(key,value,updated_at) VALUES('site_settings',$1,now())
@@ -534,6 +584,8 @@ export function createAdminHandlers({
       const status = url.searchParams.get('status') || 'all';
       const authType = url.searchParams.get('authType') || 'all';
       const oauth = url.searchParams.get('oauth') || 'all';
+      const resource = url.searchParams.get('resource') || 'all';
+      const sort = url.searchParams.get('sort') || 'id_desc';
 
       const where = ['1=1'];
       const params = [];
@@ -558,13 +610,22 @@ export function createAdminHandlers({
       } else if (oauth === 'none') {
         where.push('NOT EXISTS(SELECT 1 FROM account_identities i WHERE i.account_id=a.id)');
       }
+      if (resource === 'has_sources') where.push('EXISTS(SELECT 1 FROM sources s WHERE s.owner_id=a.id)');
+      else if (resource === 'has_subs') where.push('EXISTS(SELECT 1 FROM subscriptions sub WHERE sub.owner_id=a.id)');
+      const userOrder = {
+        id_asc: 'a.id ASC',
+        sources_desc: '"sourceCount" DESC, a.id DESC',
+        subs_desc: '"subscriptionCount" DESC, a.id DESC',
+        id_desc: 'a.id DESC'
+      }[sort] || 'a.id DESC';
 
       const whereSql = where.join(' AND ');
       const limitParam = add(pageSize);
       const offsetParam = add(offset);
-      const [{ rows: [{ total }] }, { rows: items }] = await Promise.all([
+      const [{ rows: [{ total }] }, { rows: rawItems }] = await Promise.all([
         db.query(`SELECT count(*)::int AS total FROM accounts a WHERE ${whereSql}`, params.slice(0, params.length - 2)),
         db.query(`SELECT a.id, a.username, a.display_name AS "displayName", a.email,
+          a.avatar, a.avatar_version AS "avatarVersion",
           (a.email_verified_at IS NOT NULL) AS "emailVerified",
           a.enabled, a.is_admin AS "isAdmin", a.created_at AS "createdAt",
           (a.password_hash <> '' AND a.password_hash NOT LIKE '!%') AS "hasPassword",
@@ -572,8 +633,12 @@ export function createAdminHandlers({
           (SELECT count(*)::int FROM sources s WHERE s.owner_id=a.id) AS "sourceCount",
           (SELECT count(*)::int FROM subscriptions sub WHERE sub.owner_id=a.id) AS "subscriptionCount"
           FROM accounts a WHERE ${whereSql}
-          ORDER BY a.id DESC LIMIT ${limitParam} OFFSET ${offsetParam}`, params)
+          ORDER BY ${userOrder} LIMIT ${limitParam} OFFSET ${offsetParam}`, params)
       ]);
+      const items = rawItems.map(({ avatar, avatarVersion, ...u }) => ({
+        ...u,
+        avatar: adminAvatarUrl(u.id, avatar, avatarVersion)
+      }));
       return send(res, 200, { items, total, page, pageSize });
     }
 
@@ -606,6 +671,7 @@ export function createAdminHandlers({
       const targetId = userDetailMatch[1];
       const [{ rows: [acc] }, { rows: userSources }, { rows: userSubs }] = await Promise.all([
         db.query(`SELECT a.id, a.username, a.display_name AS "displayName", a.email,
+          a.avatar, a.avatar_version AS "avatarVersion",
           (a.email_verified_at IS NOT NULL) AS "emailVerified",
           a.enabled, a.is_admin AS "isAdmin", a.created_at AS "createdAt",
           (a.password_hash <> '' AND a.password_hash NOT LIKE '!%') AS "hasPassword",
@@ -624,7 +690,12 @@ export function createAdminHandlers({
           FROM subscriptions sub WHERE sub.owner_id=$1 ORDER BY sub.last_pulled_at DESC, sub.updated_at DESC LIMIT 100`, [targetId])
       ]);
       if (!acc) throw new HttpError(404, '用户不存在');
-      return send(res, 200, { user: acc, sources: userSources, subscriptions: userSubs });
+      const { avatar: accAvatar, avatarVersion: accAvatarVer, ...accRest } = acc;
+      return send(res, 200, {
+        user: { ...accRest, avatar: adminAvatarUrl(accRest.id, accAvatar, accAvatarVer) },
+        sources: userSources,
+        subscriptions: userSubs
+      });
     }
 
     const userUnbindMatch = path.match(/^\/api\/admin\/users\/([1-9]\d{0,17})\/identities\/(github|linuxdo)$/);
@@ -715,6 +786,7 @@ export function createAdminHandlers({
       const privacy = url.searchParams.get('privacy') || 'all';
       const activity = url.searchParams.get('activity') || 'all';
       const ownerId = url.searchParams.get('ownerId');
+      const sort = url.searchParams.get('sort') || 'updated_desc';
 
       const where = ['1=1'];
       const params = [];
@@ -741,10 +813,17 @@ export function createAdminHandlers({
       if (activity === 'active7d') where.push(activeExpr);
       else if (activity === 'idle') where.push(`NOT ${activeExpr}`);
 
+      const sourceOrder = {
+        subscribers_desc: '"subscriberCount" DESC, s.updated_at DESC, s.id DESC',
+        active7d_desc: '"activeSubscriptions7d" DESC, s.updated_at DESC, s.id DESC',
+        nodes_desc: 's.node_count DESC, s.updated_at DESC, s.id DESC',
+        availability_desc: `coalesce(CASE WHEN s.rank_version=s.version AND s.rank_tested_at>now()-interval '7 days' THEN s.rank_score WHEN s.provider_version=s.version AND s.provider_total>0 THEN (7500::bigint*s.provider_passed/s.provider_total)::int ELSE 0 END, 0) DESC, s.updated_at DESC, s.id DESC`,
+        updated_desc: 's.updated_at DESC, s.id DESC'
+      }[sort] || 's.updated_at DESC, s.id DESC';
       const whereSql = where.join(' AND ');
       const limitParam = add(pageSize);
       const offsetParam = add(offset);
-      const [{ rows: [{ total }] }, { rows: items }] = await Promise.all([
+      const [{ rows: [{ total }] }, { rows: rawItems }] = await Promise.all([
         db.query(`SELECT count(*)::int AS total FROM sources s JOIN accounts a ON a.id=s.owner_id WHERE ${whereSql}`, params.slice(0, params.length - 2)),
         db.query(`SELECT s.id, s.title, s.kind, s.version, s.enabled, s.is_private AS "isPrivate",
           s.node_count AS "nodeCount",
@@ -754,12 +833,17 @@ export function createAdminHandlers({
           s.next_refresh_at AS "nextRefreshAt", s.last_refresh_error AS "lastRefreshError",
           s.takedown_reason AS "takedownReason", s.takedown_detail AS "takedownDetail", s.takedown_at AS "takedownAt",
           a.id AS "ownerId", a.username AS "ownerUsername", a.display_name AS "ownerDisplayName",
+          a.avatar AS "ownerAvatarRaw", a.avatar_version AS "ownerAvatarVersion",
           (SELECT count(DISTINCT sub.owner_id)::int FROM subscriptions sub WHERE sub.source_ids @> ARRAY[s.id]) AS "subscriberCount",
           (SELECT count(*)::int FROM subscriptions sub WHERE sub.source_ids @> ARRAY[s.id] AND sub.last_pulled_at > now() - interval '7 days') AS "activeSubscriptions7d"
           FROM sources s JOIN accounts a ON a.id=s.owner_id
           WHERE ${whereSql}
-          ORDER BY s.updated_at DESC, s.id DESC LIMIT ${limitParam} OFFSET ${offsetParam}`, params)
+          ORDER BY ${sourceOrder} LIMIT ${limitParam} OFFSET ${offsetParam}`, params)
       ]);
+      const items = rawItems.map(({ ownerAvatarRaw, ownerAvatarVersion, ...s }) => ({
+        ...s,
+        ownerAvatar: adminAvatarUrl(s.ownerId, ownerAvatarRaw, ownerAvatarVersion)
+      }));
       return send(res, 200, { items, total, page, pageSize, reasons: TAKEDOWN_REASONS });
     }
 
@@ -818,20 +902,34 @@ export function createAdminHandlers({
         });
         const totalNodes = filtered.length;
         const start = (page - 1) * pageSize;
-        const nodes = filtered.slice(start, start + pageSize).map(n => {
+        const pageItems = filtered.slice(start, start + pageSize);
+        const pageNodeIds = pageItems.map(n => n.id);
+        const crossMap = new Map();
+        if (pageNodeIds.length) {
+          const { rows: crossRows } = await db.query(`SELECT node_id AS id,
+            count(*)::int AS samples,
+            count(*) FILTER (WHERE outcome='pass')::int AS passed,
+            round(avg(delay) FILTER (WHERE outcome='pass' AND delay IS NOT NULL))::int AS "avgDelay",
+            (array_agg(exit_country ORDER BY tested_at DESC) FILTER (WHERE exit_country IS NOT NULL))[1] AS "exitCountry"
+            FROM node_reports
+            WHERE node_id = ANY($1::text[]) AND account_id <> $2 AND tested_at > now() - interval '7 days'
+            GROUP BY node_id`, [pageNodeIds, src.ownerId]);
+          for (const cr of crossRows) crossMap.set(cr.id, cr);
+        }
+        const nodes = pageItems.map(n => {
           const pInfo = src.providerVersion === src.version ? src.providerNodes?.[n.id] : null;
           const pDelay = pInfo?.outcome === 'pass'
             ? (Number.isFinite(pInfo.delay) ? Math.round(pInfo.delay) : (Number.isFinite(pInfo.delayMs) ? Math.round(pInfo.delayMs) : null))
             : null;
-          const uInfo = nodeStats.get(n.id);
+          const uInfo = crossMap.get(n.id) || nodeStats.get(n.id);
           return {
             id: n.id,
             name: n.name || n.config?.name || '未命名节点',
             type: n.config?.type || 'unknown',
-            exitCountry: n.exitCountry || null,
+            exitCountry: n.exitCountry || uInfo?.exitCountry || null,
             providerPassed: pInfo ? pInfo.outcome === 'pass' : null,
             providerDelay: pDelay,
-            userAvgDelay: uInfo?.delayCount ? Math.round(uInfo.delaySum / uInfo.delayCount) : null,
+            userAvgDelay: uInfo?.avgDelay ?? (uInfo?.delayCount ? Math.round(uInfo.delaySum / uInfo.delayCount) : null),
             userSamples: uInfo?.samples || 0,
             userPassRate: uInfo?.samples ? Math.round((uInfo.passed / uInfo.samples) * 100) : null
           };
@@ -892,6 +990,8 @@ export function createAdminHandlers({
       const { page, pageSize, offset } = parsePage(url);
       const q = (url.searchParams.get('q') || '').trim().slice(0, 100);
       const activity = url.searchParams.get('activity') || 'all';
+      const profileType = url.searchParams.get('profileType') || 'all';
+      const sort = url.searchParams.get('sort') || 'pulled_desc';
       const ownerId = url.searchParams.get('ownerId');
 
       const where = ['1=1'];
@@ -904,26 +1004,41 @@ export function createAdminHandlers({
       }
       if (activity === 'active7d') where.push("sub.last_pulled_at > now() - interval '7 days'");
       else if (activity === 'idle') where.push("sub.last_pulled_at <= now() - interval '7 days'");
+      if (profileType === 'official') where.push('coalesce(sub.profile_id, 0) = 0');
+      else if (profileType === 'custom') where.push('coalesce(sub.profile_id, 0) <> 0');
       if (ownerId && /^[1-9]\d{0,17}$/.test(ownerId)) {
         const p = add(ownerId);
         where.push(`sub.owner_id = ${p}`);
       }
+      const subOrder = {
+        updated_desc: 'sub.updated_at DESC, sub.id DESC',
+        pulls7d_desc: '"pulls7d" DESC, sub.last_pulled_at DESC',
+        nodes_desc: '"nodeCount" DESC, sub.last_pulled_at DESC',
+        sources_desc: '"sourceCount" DESC, sub.last_pulled_at DESC',
+        pulled_desc: 'sub.last_pulled_at DESC, sub.updated_at DESC'
+      }[sort] || 'sub.last_pulled_at DESC, sub.updated_at DESC';
 
       const whereSql = where.join(' AND ');
       const limitParam = add(pageSize);
       const offsetParam = add(offset);
-      const [{ rows: [{ total }] }, { rows: items }] = await Promise.all([
+      const [{ rows: [{ total }] }, { rows: rawItems }] = await Promise.all([
         db.query(`SELECT count(*)::int AS total FROM subscriptions sub JOIN accounts a ON a.id=sub.owner_id WHERE ${whereSql}`, params.slice(0, params.length - 2)),
         db.query(`SELECT sub.id, sub.title, sub.token, sub.profile_id AS "profileId",
           cardinality(sub.source_ids)::int AS "sourceCount",
           sub.updated_at AS "updatedAt", sub.last_pulled_at AS "lastPulledAt",
           (sub.last_pulled_at > now() - interval '7 days') AS "isActive7d",
           a.id AS "ownerId", a.username AS "ownerUsername", a.display_name AS "ownerDisplayName",
-          coalesce((SELECT sum(jsonb_array_length(elem->'nodes'))::int FROM jsonb_array_elements(coalesce(sub.selected_sources,'[]'::jsonb)) elem), 0) AS "nodeCount"
+          a.avatar AS "ownerAvatarRaw", a.avatar_version AS "ownerAvatarVersion",
+          coalesce((SELECT sum(jsonb_array_length(elem->'nodes'))::int FROM jsonb_array_elements(coalesce(sub.selected_sources,'[]'::jsonb)) elem), 0) AS "nodeCount",
+          coalesce((SELECT sum(p.pulls)::int FROM pull_stats_daily p WHERE p.subscription_id=sub.id AND p.day >= CURRENT_DATE - 6), 0) AS "pulls7d"
           FROM subscriptions sub JOIN accounts a ON a.id=sub.owner_id
           WHERE ${whereSql}
-          ORDER BY sub.last_pulled_at DESC, sub.updated_at DESC LIMIT ${limitParam} OFFSET ${offsetParam}`, params)
+          ORDER BY ${subOrder} LIMIT ${limitParam} OFFSET ${offsetParam}`, params)
       ]);
+      const items = rawItems.map(({ ownerAvatarRaw, ownerAvatarVersion, ...s }) => ({
+        ...s,
+        ownerAvatar: adminAvatarUrl(s.ownerId, ownerAvatarRaw, ownerAvatarVersion)
+      }));
       return send(res, 200, { items, total, page, pageSize });
     }
 

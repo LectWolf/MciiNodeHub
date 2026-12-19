@@ -83,7 +83,7 @@ impl DesktopSettings {
         }
         if !matches!(
             self.update_source.as_str(),
-            "auto" | "official" | "ghfast" | "gh-proxy" | "ghproxy-net"
+            "auto" | "cloudflare" | "site" | "official" | "ghfast" | "gh-proxy" | "ghproxy-net"
         ) {
             self.update_source = "auto".to_string();
         }
@@ -142,8 +142,9 @@ pub fn build_http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .no_proxy()
         .redirect(Policy::none())
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(8))
+        .read_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| format!("初始化网络客户端失败: {e}"))
 }
