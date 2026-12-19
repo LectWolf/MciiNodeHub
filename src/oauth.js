@@ -24,7 +24,7 @@ function browserPage(res,status,title,content,cookie,variant='info') {
     'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'",
     ...(cookie && {'Set-Cookie':cookie})
   });
-  res.end(`<!doctype html><html lang="zh-CN" data-theme="system"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · MCII 节点共享</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/portal.css"></head><body class="oauth-body"><main class="access-card is-${variant}"><div class="access-brand"><img src="/assets/mcii-logo-mark.svg" alt="" width="32" height="32"><span>MCII 节点共享</span></div><div class="access-badge" aria-hidden="true">${badgeGlyph}</div><h1>${title}</h1><div class="access-desc">${content}</div><a class="access-home-link" href="/">返回首页</a></main></body></html>`);
+  res.end(`<!doctype html><html lang="zh-CN" data-theme="system"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · MCII 节点共享</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/portal.css?v=2"></head><body class="oauth-body"><main class="access-card is-${variant}"><div class="access-brand"><img src="/assets/mcii-logo-mark.svg" alt="" width="32" height="32"><span>MCII 节点共享</span></div><div class="access-badge" aria-hidden="true">${badgeGlyph}</div><h1>${title}</h1><div class="access-desc">${content}</div><a class="access-home-link" href="/">返回首页</a></main></body></html>`);
 }
 
 async function pairingCode(req) {

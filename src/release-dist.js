@@ -333,7 +333,17 @@ export function signR2PutHeaders({ endpointUrl, bucket, objectKey, accessKeyId, 
   };
 }
 
-export async function uploadToR2(filePath, { fileName, sha256, size, config = {}, fetcher = fetch } = {}) {
+export function versionedAssetName(fileName, version = '') {
+  const safeName = String(fileName || '').trim().replace(/^.*[\\/]/, '');
+  const ver = String(version || '').trim().replace(/^v/i, '');
+  if (!safeName || !/^\d+\.\d+\.\d+(?:-[A-Za-z0-9._-]+)?$/.test(ver)) return safeName;
+  if (safeName.includes(`v${ver}`)) return safeName;
+  const dot = safeName.lastIndexOf('.');
+  if (dot <= 0) return `${safeName}-v${ver}`;
+  return `${safeName.slice(0, dot)}-v${ver}${safeName.slice(dot)}`;
+}
+
+export async function uploadToR2(filePath, { fileName, sha256, size, version = '', config = {}, fetcher = fetch } = {}) {
   const endpointUrl = config.r2Endpoint
     ? config.r2Endpoint.replace(/\/+$/, '')
     : (config.r2AccountId ? `https://${config.r2AccountId}.r2.cloudflarestorage.com` : '');
@@ -360,7 +370,8 @@ export async function uploadToR2(filePath, { fileName, sha256, size, config = {}
     finalSha = hash.digest('hex');
   }
   const prefix = cleanPrefix(config.r2ObjectPrefix || 'releases');
-  const objectKey = `${prefix}/${safeName}`;
+  const objectFileName = versionedAssetName(safeName, version || config.version);
+  const objectKey = `${prefix}/${objectFileName}`;
   const signed = signR2PutHeaders({
     endpointUrl,
     bucket,

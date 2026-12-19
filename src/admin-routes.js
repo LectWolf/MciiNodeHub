@@ -534,6 +534,7 @@ export function createAdminHandlers({
             fileName: uploaded.fileName,
             sha256: uploaded.sha256,
             size: uploaded.size,
+            version: currentRel.version,
             config: currentRel
           });
           r2PublicUrl = r2Res.publicUrl;
@@ -572,6 +573,7 @@ export function createAdminHandlers({
         fileName: targetName,
         sha256: currentRel.uploadedSha256 || currentRel.windowsSha256 || '',
         size: currentRel.uploadedSize || currentRel.windowsSize || 0,
+        version: currentRel.version,
         config: currentRel
       });
       const nextRel = normalizeClientRelease({

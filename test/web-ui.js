@@ -383,8 +383,10 @@ test('Server Portal serves product overview, live stats, downloads & interactive
   await page.waitForFunction(() => document.body.textContent.includes('通用与站点设置已保存'));
 
   const assetRes = await fetch(`${app.url}/portal.css`);
-  assert.match(assetRes.headers.get('cache-control') || '', /max-age=3600/);
+  assert.match(assetRes.headers.get('cache-control') || '', /must-revalidate/);
   assert.ok(assetRes.headers.get('etag'));
+  const iconRes = await fetch(`${app.url}/favicon.svg`);
+  assert.match(iconRes.headers.get('cache-control') || '', /max-age=3600/);
   const pubStatsRes = await fetch(`${app.url}/api/public/stats`);
   assert.match(pubStatsRes.headers.get('cache-control') || '', /must-revalidate/);
   const pubStatsEtag = pubStatsRes.headers.get('etag');

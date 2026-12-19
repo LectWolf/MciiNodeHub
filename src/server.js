@@ -999,6 +999,7 @@ export async function startServer(options={}) {
                 fileName:downloaded.fileName,
                 sha256:downloaded.sha256,
                 size:downloaded.size,
+                version:next.version,
                 config:next
               });
               next=normalizeClientRelease({ r2PublicUrl:r2.publicUrl },next);
@@ -1602,8 +1603,8 @@ export async function startServer(options={}) {
         entry={mtimeMs:info.mtimeMs,size:info.size,raw,gz,etag};
         webFileCache.set(path,entry);
       }
-      const isHtml=contentType.startsWith('text/html');
-      const cacheControl=isHtml ? 'public, max-age=0, must-revalidate' : 'public, max-age=3600, stale-while-revalidate=86400';
+      const isMedia=/^(image\/|font\/)/.test(contentType);
+      const cacheControl=isMedia ? 'public, max-age=3600, stale-while-revalidate=86400' : 'public, max-age=0, must-revalidate';
       const baseHeaders={'Content-Type':contentType,'Cache-Control':cacheControl,'X-Content-Type-Options':'nosniff','ETag':entry.etag,'Vary':'Accept-Encoding'};
       if (req.headers['if-none-match']===entry.etag) {
         res.writeHead(304,baseHeaders);

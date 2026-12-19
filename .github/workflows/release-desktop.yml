@@ -148,6 +148,7 @@ jobs:
           R2_OBJECT_PREFIX: ${{ vars.R2_OBJECT_PREFIX || 'releases' }}
           PRIMARY_HASH: ${{ steps.artifacts.outputs.primary_hash }}
           PRIMARY_FILE: ${{ steps.artifacts.outputs.primary_file }}
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         shell: pwsh
         run: |
           @'
@@ -160,6 +161,7 @@ jobs:
           const res = await uploadToR2('dist-release/' + process.env.PRIMARY_FILE, {
             fileName: process.env.PRIMARY_FILE,
             sha256: process.env.PRIMARY_HASH,
+            version: process.env.RELEASE_VERSION,
             config: {
               r2AccountId: process.env.R2_ACCOUNT_ID,
               r2Bucket: process.env.R2_BUCKET,
