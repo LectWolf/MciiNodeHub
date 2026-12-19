@@ -69,8 +69,10 @@ if (!window.mcii && window.__TAURI__?.core?.invoke) {
     if (filters.testRegion) out.testRegion = String(filters.testRegion);
     if (filters.provider) out.provider = String(filters.provider);
     if (filters.favorites) out.favorites = true;
+    if (filters.exclusive) out.exclusive = true;
     if (filters.sort) out.sort = String(filters.sort);
     if (filters.q && String(filters.q).trim()) out.q = String(filters.q).trim();
+    if (filters.page && Number(filters.page) >= 1) out.page = Number(filters.page);
     return Object.keys(out).length ? out : null;
   }
 
@@ -204,6 +206,7 @@ if (!window.mcii && window.__TAURI__?.core?.invoke) {
 
   api.onProgress = callback => subscribe('mcii:progress', callback);
   api.onInstallProgress = callback => subscribe('mcii:engine-install-progress', callback);
+  api.onEngineMirrorProbe = callback => subscribe('mcii:engine-mirror-probe', callback);
   api.onWindowState = callback => subscribe('mcii:window-state', callback);
   api.onCloseRequested = callback => subscribe('mcii:close-requested', callback);
   api.onTrayError = callback => subscribe('mcii:tray-error', callback);

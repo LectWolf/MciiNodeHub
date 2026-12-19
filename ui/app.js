@@ -169,15 +169,20 @@ const state = {
     query: ''
   },
   providersCache: [],
+  discoverPage: 1,
+  discoverTotal: 0,
+  discoverTotalPages: 1,
   discoverScrollTop: 0,
   lastOpenedId: null,
+  pullCache: new Map(), // sourceId -> { version, etag, nodes, fetchedAt }
+  tabFetchedAt: {},
   editSource: null,
   settings: {
     testConcurrency: 32,
     mixedPort: 17890,
     outboundMode: 'rule',
     updateSource: 'auto',
-    updateRepo: 'MCII-Official/MciiNodeHub',
+    updateRepo: 'LectWolf/MciiNodeHub',
     autoCheckUpdate: true
   },
   proxy: {
@@ -241,6 +246,7 @@ const state = {
   mySources: [],
 
   ruleProfiles: [],
+  ruleProfileCache: new Map(), // id -> profile
   activeRuleId: '0',
   editingRule: null,
   ruleDraftDirty: false,
@@ -251,6 +257,8 @@ const state = {
   rulePage: 0,
 
   engineMirrors: [],
+  engineMirrorsProbed: false,
+  engineMirrorsProbing: false,
   selectedMirror: null,
   engineInstalling: false,
   updateMirrors: [],
@@ -892,25 +900,37 @@ function setProgressUI(prefix, completed, total) {
 const engineModal = $('engine-modal');
 let unlistenInstallProgress = null;
 
-function renderMirrorList(loading = false) {
+const ENGINE_MIRROR_IDS = ['official', 'ghfast', 'gh-proxy'];
+let unlistenEngineMirrorProbe = null;
+
+function mirrorSortRank(m) {
+  if (m.probing) return [1, Number.MAX_SAFE_INTEGER, m.id];
+  if (m.firstByteMs !== null && m.firstByteMs !== undefined) return [0, m.elapsedMs ?? m.firstByteMs, m.id];
+  return [2, Number.MAX_SAFE_INTEGER, m.id];
+}
+
+function renderMirrorList() {
   const list = $('engine-mirrors-list');
   list.replaceChildren();
-  if (loading) {
-    list.append(element('p', '正在测速官方与加速下载源…', 'empty'));
-    return;
-  }
-  if (!state.engineMirrors.length) {
-    list.append(element('p', '未能获取下载源测速，请点击「重新测速」。', 'empty'));
-    return;
-  }
-  const bestAvailable = state.engineMirrors.find(m => m.firstByteMs !== null)?.id || null;
-  if (!state.selectedMirror || !state.engineMirrors.some(m => m.id === state.selectedMirror)) {
-    state.selectedMirror = bestAvailable || state.engineMirrors[0].id;
+  const items = ENGINE_MIRROR_IDS.map(id => {
+    const found = state.engineMirrors.find(m => m.id === id);
+    return found || { id, firstByteMs: null, elapsedMs: null, probing: state.engineMirrorsProbing };
+  });
+  const sorted = [...items].sort((a, b) => {
+    const ra = mirrorSortRank(a);
+    const rb = mirrorSortRank(b);
+    if (ra[0] !== rb[0]) return ra[0] - rb[0];
+    if (ra[1] !== rb[1]) return ra[1] - rb[1];
+    return String(ra[2]).localeCompare(String(rb[2]));
+  });
+  const bestAvailable = sorted.find(m => !m.probing && m.firstByteMs !== null && m.firstByteMs !== undefined)?.id || null;
+  if (!state.selectedMirror || !ENGINE_MIRROR_IDS.includes(state.selectedMirror)) {
+    state.selectedMirror = bestAvailable || sorted[0]?.id || 'official';
   }
 
-  for (const m of state.engineMirrors) {
+  for (const m of sorted) {
     const meta = MIRROR_META[m.id] || { name: m.id, domain: m.id };
-    const available = m.firstByteMs !== null;
+    const available = !m.probing && m.firstByteMs !== null && m.firstByteMs !== undefined;
     const isBest = m.id === bestAvailable;
     const checked = m.id === state.selectedMirror;
 
@@ -928,7 +948,11 @@ function renderMirrorList(loading = false) {
     info.append(titleLine, element('span', meta.domain, 'mirror-domain'));
 
     const lat = element('div', null, 'mirror-latency');
-    if (available) {
+    if (m.probing) {
+      const spinning = element('span', null, 'is-probing');
+      spinning.append(icons.createIcon('spinner'), element('span', '测速中…'));
+      lat.append(spinning);
+    } else if (available) {
       lat.append(
         element('span', `采样 ${m.elapsedMs} ms`, 'state-pass'),
         element('small', `首字节 ${m.firstByteMs} ms`)
@@ -941,30 +965,64 @@ function renderMirrorList(loading = false) {
     btn.onclick = () => {
       if (state.engineInstalling) return;
       state.selectedMirror = m.id;
-      renderMirrorList(false);
+      state.selectedMirrorManual = true;
+      renderMirrorList();
     };
     list.append(btn);
   }
   $('engine-install-btn').disabled = state.engineInstalling || !state.selectedMirror;
 }
 
-async function probeEngineMirrors() {
-  if (api.isWeb || state.engineInstalling) return;
+async function probeEngineMirrors({ force = false } = {}) {
+  if (api.isWeb || state.engineInstalling || state.engineMirrorsProbing) return;
+  if (!force && state.engineMirrorsProbed && state.engineMirrors.length) {
+    renderMirrorList();
+    return;
+  }
+  state.engineMirrorsProbing = true;
+  state.selectedMirrorManual = false;
+  state.engineMirrors = ENGINE_MIRROR_IDS.map(id => ({ id, firstByteMs: null, elapsedMs: null, probing: true }));
   $('engine-reprobe-btn').disabled = true;
-  $('engine-install-btn').disabled = true;
-  renderMirrorList(true);
+  $('engine-install-btn').disabled = false;
+  $('engine-install-status').hidden = true;
+  renderMirrorList();
+
+  if (unlistenEngineMirrorProbe) { unlistenEngineMirrorProbe(); unlistenEngineMirrorProbe = null; }
+  if (typeof api.onEngineMirrorProbe === 'function') {
+    unlistenEngineMirrorProbe = api.onEngineMirrorProbe(probe => {
+      if (!probe?.id) return;
+      const idx = state.engineMirrors.findIndex(m => m.id === probe.id);
+      const nextItem = { ...probe, probing: false };
+      if (idx >= 0) state.engineMirrors[idx] = nextItem;
+      else state.engineMirrors.push(nextItem);
+      const fastest = [...state.engineMirrors]
+        .filter(m => !m.probing && m.firstByteMs !== null && m.firstByteMs !== undefined)
+        .sort((a, b) => (a.elapsedMs ?? a.firstByteMs) - (b.elapsedMs ?? b.firstByteMs))[0];
+      if (fastest && !state.selectedMirrorManual) state.selectedMirror = fastest.id;
+      renderMirrorList();
+    });
+  }
+
   try {
-    state.engineMirrors = await api.engineMirrors();
-    state.selectedMirror = state.engineMirrors.find(m => m.firstByteMs !== null)?.id || state.engineMirrors[0]?.id || null;
-    renderMirrorList(false);
+    const results = await api.engineMirrors();
+    state.engineMirrors = (results || []).map(m => ({ ...m, probing: false }));
+    state.engineMirrorsProbed = true;
+    state.engineMirrorsProbing = false;
+    const best = state.engineMirrors.find(m => m.firstByteMs !== null && m.firstByteMs !== undefined)?.id;
+    if (!state.selectedMirrorManual && best) state.selectedMirror = best;
+    else if (!state.selectedMirror) state.selectedMirror = state.engineMirrors[0]?.id || 'official';
+    renderMirrorList();
   } catch (error) {
-    state.engineMirrors = [];
-    renderMirrorList(false);
+    state.engineMirrorsProbing = false;
+    state.engineMirrors = ENGINE_MIRROR_IDS.map(id => ({ id, firstByteMs: null, elapsedMs: null, probing: false }));
+    renderMirrorList();
     const statusBox = $('engine-install-status');
     statusBox.hidden = false;
     statusBox.className = 'draft-status-card';
     statusBox.textContent = error.message;
   } finally {
+    state.engineMirrorsProbing = false;
+    if (unlistenEngineMirrorProbe) { unlistenEngineMirrorProbe(); unlistenEngineMirrorProbe = null; }
     $('engine-reprobe-btn').disabled = false;
   }
 }
@@ -976,6 +1034,7 @@ async function openEngineModal() {
   $('engine-install-progress-box').hidden = true;
   $('engine-install-status').hidden = true;
   $('engine-install-btn').textContent = '下载并安装';
+  renderMirrorList();
 
   try {
     const info = await api.engineStatus();
@@ -987,13 +1046,18 @@ async function openEngineModal() {
     }
   } catch {}
 
-  await probeEngineMirrors();
+  if (!state.engineMirrorsProbed) {
+    void probeEngineMirrors({ force: true });
+  } else {
+    renderMirrorList();
+  }
 }
 
 function closeEngineModal() {
   if (state.engineInstalling) return;
   engineModal.hidden = true;
   if (unlistenInstallProgress) { unlistenInstallProgress(); unlistenInstallProgress = null; }
+  if (unlistenEngineMirrorProbe) { unlistenEngineMirrorProbe(); unlistenEngineMirrorProbe = null; }
 }
 
 $('open-engine-modal').onclick = () => void openEngineModal();
@@ -1002,7 +1066,7 @@ $('engine-modal-cancel').onclick = closeEngineModal;
 engineModal.addEventListener('pointerdown', event => {
   if (event.target === engineModal) closeEngineModal();
 });
-$('engine-reprobe-btn').onclick = () => void probeEngineMirrors();
+$('engine-reprobe-btn').onclick = () => void probeEngineMirrors({ force: true });
 
 $('engine-install-btn').onclick = async () => {
   if (state.engineInstalling || !state.selectedMirror) return;
@@ -1083,7 +1147,12 @@ function resetWorkspace() {
   state.discoverFilters = { countries: [], provider: '', providerLabel: '', favorites: false, exclusive: false, sort: 'availability', query: '' };
   state.providersCache = [];
   state.discoverScrollTop = 0;
+  state.discoverPage = 1;
+  state.discoverTotal = 0;
+  state.discoverTotalPages = 1;
   state.lastOpenedId = null;
+  state.pullCache.clear();
+  state.tabFetchedAt = {};
   state.editSource = null;
 
   state.detail = null;
@@ -1109,6 +1178,7 @@ function resetWorkspace() {
   state.proxyNodeMeta.clear();
   state.mySources = [];
   state.ruleProfiles = [];
+  state.ruleProfileCache.clear();
   state.activeRuleId = '0';
   state.editingRule = null;
   state.updateHasNotified = false;
@@ -1151,15 +1221,15 @@ async function setUser(user) {
   $('shell').hidden = !user;
   if (!user) { setAuthMode(false); return; }
   loadUserTestCache(user.id);
+  if (typeof api.origin === 'function') {
+    apiOrigin = String(await api.origin().catch(() => '') || '').replace(/\/+$/, '');
+  }
   $('account').textContent = user.display_name;
   fillAccountAvatar(user);
   $('account-menu-name').textContent=user.display_name;
   $('account-menu-user').textContent=user.username || '';
   const idLabel = $('account-menu-id');
   if (idLabel) idLabel.textContent = user.id ? `ID #${user.id}` : 'ID #—';
-  if (typeof api.origin === 'function') {
-    apiOrigin = await api.origin().catch(() => '');
-  }
   await loadUserSettings();
   let bootstrapped = false;
   if (typeof api.bootstrap === 'function') {
@@ -1169,10 +1239,18 @@ async function setUser(user) {
       if (boot?.catalog) {
         state.cards = boot.catalog.items || [];
         state.next = boot.catalog.next ?? null;
+        state.discoverPage = boot.catalog.page || 1;
+        state.discoverTotal = boot.catalog.total ?? state.cards.length;
+        state.discoverTotalPages = boot.catalog.totalPages || 1;
+        state.tabFetchedAt.discover = Date.now();
       }
-      if (boot?.subscriptions?.items) state.subscriptions = boot.subscriptions.items;
+      if (boot?.subscriptions?.items) {
+        state.subscriptions = boot.subscriptions.items;
+        state.tabFetchedAt.subscriptions = Date.now();
+      }
       if (boot?.ruleProfiles?.items) {
         state.ruleProfiles = boot.ruleProfiles.items;
+        state.tabFetchedAt.rulesList = Date.now();
         const sel = $('save-profile');
         if (sel) {
           populateSelect(
@@ -1219,7 +1297,7 @@ function showEmpty(parent, body) {
   parent.replaceChildren(element('p', body, 'empty'));
 }
 
-async function showTab(next, { restoreDiscover = false } = {}) {
+async function showTab(next, { restoreDiscover = false, fromTour = false } = {}) {
   const prevTab = state.tab;
   const workspaceEl = $('workspace');
   if (state.tab === 'discover' && (next === 'details' || next === 'compose')) {
@@ -1238,16 +1316,25 @@ async function showTab(next, { restoreDiscover = false } = {}) {
     if (active) item.setAttribute('aria-current', 'page');
     else item.removeAttribute('aria-current');
   }
-  if (prevTab !== next && !tourActive) {
+  if (prevTab !== next && !tourActive && !fromTour) {
     const head = next === 'details'
       ? document.querySelector('#details .details-header-bar')
       : document.querySelector(`#${next} > .page-head, #${next} > div > .page-head`);
     if (head) {
       head.classList.remove('is-head-entering');
-      void head.offsetWidth;
-      head.classList.add('is-head-entering');
+      requestAnimationFrame(() => head.classList.add('is-head-entering'));
     }
   }
+
+  if (fromTour) {
+    if (next === 'discover' && state.cards.length) drawCards();
+    if (next === 'compose') drawWorkspace();
+    if (next === 'subscriptions') renderSubscriptionsCards();
+    return;
+  }
+
+  const now = Date.now();
+  const isStale = (key, maxMs = 30000) => !state.tabFetchedAt[key] || (now - state.tabFetchedAt[key]) > maxMs;
 
   if (next === 'discover') {
     if (restoreDiscover && state.cards.length) {
@@ -1260,20 +1347,34 @@ async function showTab(next, { restoreDiscover = false } = {}) {
           cardBtn?.focus({ preventScroll: true });
         }
       });
+    } else if (!state.cards.length || isStale('discover', 45000)) {
+      await catalog(state.discoverPage || 1);
     } else {
-      await catalog();
+      drawCards();
     }
   }
-  if (next === 'publish') await mine();
+  if (next === 'publish') {
+    if (state.mySources.length && !isStale('publish', 30000)) {
+      // Already rendered; refresh quietly if stale
+    } else if (state.mySources.length) {
+      void mine().catch(() => {});
+    } else {
+      await mine();
+    }
+  }
   if (next === 'compose') {
-    await Promise.all([subscriptions(), refreshRuleOptions()]);
     drawWorkspace();
+    if (!state.subscriptions.length || !state.ruleProfiles.length || isStale('subscriptions', 30000)) {
+      void Promise.all([subscriptions(), refreshRuleOptions()]).then(() => {
+        if (state.tab === 'compose') drawWorkspace();
+      }).catch(() => {});
+    }
   }
   if (next === 'proxy') {
     await refreshProxyStatus(true);
   }
   if (next === 'proxy-groups') {
-    await refreshProxyStatus(false);
+    void refreshProxyStatus(false).catch(() => {});
     await refreshProxyGroups();
     scheduleAutoGroupTestIfNeeded();
   }
@@ -1281,9 +1382,24 @@ async function showTab(next, { restoreDiscover = false } = {}) {
     $('subscriptions-list-wrap').hidden = false;
     $('subscriptions-detail').hidden = true;
     state.subDetail = null;
-    await Promise.all([refreshRuleOptions(), subscriptions()]);
+    if (state.subscriptions.length) {
+      renderSubscriptionsCards();
+      if (isStale('subscriptions', 30000)) {
+        void Promise.all([refreshRuleOptions(), subscriptions()]).catch(() => {});
+      }
+    } else {
+      await Promise.all([refreshRuleOptions(), subscriptions()]);
+    }
   }
-  if (next === 'rules') await loadRulesView();
+  if (next === 'rules') {
+    if (state.editingRule && state.ruleProfiles.length) {
+      renderRulesList();
+      renderRuleEditor();
+      if (isStale('rulesList', 60000)) void refreshRuleOptions().then(() => { if (state.tab === 'rules') renderRulesList(); }).catch(() => {});
+    } else {
+      await loadRulesView();
+    }
+  }
 }
 
 async function returnToDiscover() {
@@ -1593,30 +1709,26 @@ if (filterExclusiveBtn) {
   };
 }
 
-async function catalog(next = false) {
+async function catalog(pageOrReset = 1) {
   const target = $('cards');
-  if (!next) {
-    state.next = null;
-    if (!state.cards.length) target.replaceChildren(element('p', '正在加载订阅列表…', 'empty'));
-  }
+  const pageNum = typeof pageOrReset === 'number' && pageOrReset >= 1 ? Math.floor(pageOrReset) : 1;
+  if (!state.cards.length) target.replaceChildren(element('p', '正在加载订阅列表…', 'empty'));
   const f = state.discoverFilters;
-  const [page, favData] = await Promise.all([
-    api.catalog(false, next ? state.next : null, {
-      countries: f.countries,
-      provider: f.provider,
-      favorites: f.favorites,
-      exclusive: f.exclusive,
-      sort: f.sort,
-      q: f.query?.trim() || ''
-    }),
-    next ? Promise.resolve(null) : api.providers({ favorites: true }).catch(() => null)
-  ]);
-  if (favData?.items) {
-    const favMap = new Map(favData.items.map(p => [String(p.id), Boolean(p.favorite)]));
-    state.favoriteIds = new Set([...favMap.entries()].filter(([, v]) => v).map(([id]) => id));
-  }
-  state.cards = next ? state.cards.concat(page.items) : page.items;
-  state.next = page.next;
+  const pageData = await api.catalog(false, null, {
+    countries: f.countries,
+    provider: f.provider,
+    favorites: f.favorites,
+    exclusive: f.exclusive,
+    sort: f.sort,
+    q: f.query?.trim() || '',
+    page: pageNum
+  });
+  state.cards = pageData.items || [];
+  state.next = pageData.next ?? null;
+  state.discoverPage = pageData.page || pageNum;
+  state.discoverTotal = pageData.total ?? state.cards.length;
+  state.discoverTotalPages = pageData.totalPages || Math.max(1, Math.ceil(state.discoverTotal / 24));
+  state.tabFetchedAt.discover = Date.now();
   drawCards();
 }
 
@@ -1745,7 +1857,20 @@ function drawCards() {
     card.append(footer);
     target.append(card);
   }
-  $('more').hidden = !state.next;
+  const pagerEl = $('discover-pagination');
+  if (pagerEl) {
+    pagination.renderPagination(pagerEl, {
+      current: state.discoverPage || 1,
+      total: state.discoverTotalPages || 1,
+      ariaLabel: '发现订阅分页',
+      onPageChange: nextPage => {
+        void perform(async () => {
+          await catalog(nextPage);
+          $('workspace').scrollTop = 0;
+        });
+      }
+    });
+  }
   drawBasket();
 }
 
@@ -1793,20 +1918,46 @@ async function openDetails(item) {
   statsBtn.dataset.tip = '展开统计';
 
   const seq = ++state.detailSeq;
-  const old = state.detail?.source.id === item.id ? state.detail.source : null;
-  const packet = await api.pull(item.id, old?.etag, false);
-  if (seq !== state.detailSeq) return;
-  const source = { ...item, ...packet, nodes: packet.nodes ?? old?.nodes ?? [], pulledAt: new Date().toISOString() };
-  const snapshot = await api.details(source.id, source.version, 0, state.detailCountries);
-  if (seq !== state.detailSeq) return;
-
-  // Pre-seed detailPicked from any already-selected nodes in compose for this source
-  const existingCompose = state.compose.sources.get(source.id);
+  const existingCompose = state.compose.sources.get(item.id);
   state.detailPicked = new Set(existingCompose ? existingCompose.selectedEntries.map(e => e.id).filter(Boolean) : []);
-  state.detail = { source, page: 0, snapshot };
+  // Switch view immediately with skeleton so navigation feels instant (0ms)
+  const cachedPull = state.pullCache.get(item.id);
+  const hasFreshPull = Boolean(cachedPull && cachedPull.version === item.version && Array.isArray(cachedPull.nodes));
+  state.detail = {
+    source: { ...item, nodes: hasFreshPull ? cachedPull.nodes : [], fetchedAt: cachedPull?.fetchedAt ?? item.fetched_at, version: item.version },
+    page: 0,
+    snapshot: { ...item, filteredNodeCount: item.node_count ?? 0, nodes: [], regions: [] }
+  };
   await showTab('details');
   drawDetailsHeader();
-  drawDetailsNodes();
+  renderDetailsSkeleton();
+
+  try {
+    const [packet, snapshot] = await Promise.all([
+      hasFreshPull ? Promise.resolve(cachedPull) : api.pull(item.id, cachedPull?.etag ?? null, false),
+      api.details(item.id, item.version, 0, state.detailCountries)
+    ]);
+    if (seq !== state.detailSeq) return;
+    const nodes = packet?.nodes ?? cachedPull?.nodes ?? [];
+    if (!hasFreshPull && nodes.length) {
+      state.pullCache.set(item.id, { version: packet.version ?? item.version, etag: packet.etag ?? null, nodes, fetchedAt: packet.fetchedAt ?? item.fetched_at });
+      if (state.pullCache.size > 24) {
+        const oldestKey = state.pullCache.keys().next().value;
+        state.pullCache.delete(oldestKey);
+      }
+    }
+    const source = { ...item, ...packet, nodes, pulledAt: new Date().toISOString() };
+    state.detail = { source, page: 0, snapshot };
+    if (state.tab === 'details') {
+      drawDetailsHeader();
+      drawDetailsNodes();
+    }
+  } catch (error) {
+    if (seq === state.detailSeq) {
+      message(errorMessage(error, '加载节点详情失败'), true);
+      if (state.tab === 'details') drawDetailsNodes();
+    }
+  }
 }
 
 async function loadDetailsPage(pageIndex) {
@@ -2107,6 +2258,7 @@ function drawDetailsNodes() {
   const composeEntry = state.compose.sources.get(source.id);
   const inComposeIds = new Set(composeEntry ? composeEntry.selectedEntries.map(e => e.id).filter(Boolean) : []);
 
+  const frag = document.createDocumentFragment();
   for (const node of visible) {
     const sample = byId.get(node.id);
     const local = state.results.get(node.id);
@@ -2217,8 +2369,9 @@ function drawDetailsNodes() {
       qualityNode: renderQualityBadges(nodeIpQuality(local, sample?.exitRegion)),
       actions: [testBtn, addBtn, infoBtn]
     });
-    grid.append(card);
+    frag.append(card);
   }
+  grid.append(frag);
 
   const totalCount = snapshot.filteredNodeCount ?? source.nodes.length;
   const totalPages = Math.max(1, Math.ceil(totalCount / detailsPerPage));
@@ -4000,6 +4153,7 @@ async function mine() {
   const target = $('mine');
   const { items } = await api.catalog(true);
   state.mySources = items;
+  state.tabFetchedAt.publish = Date.now();
   target.replaceChildren();
   if (!items.length) {
     showEmpty(target, '你还没有发布过来源。点击右上角「发布新来源」即可开始分享。');
@@ -4556,6 +4710,7 @@ $('export-clash-import').onclick = async () => {
 
 async function subscriptions() {
   state.subscriptions = (await api.subscriptions()).items;
+  state.tabFetchedAt.subscriptions = Date.now();
   renderSubscriptionsCards();
 }
 
@@ -4783,6 +4938,7 @@ async function refreshRuleOptions() {
   try {
     const { items } = await api.ruleProfiles();
     state.ruleProfiles = items || [];
+    state.tabFetchedAt.rulesList = Date.now();
     const sel = $('save-profile');
     const prev = sel.value || state.compose.profileId || '0';
     populateSelect(
@@ -4825,9 +4981,41 @@ function renderRulesList() {
   }
 }
 
+function ensureParsedRules(profile) {
+  if (!profile) return [];
+  if (Array.isArray(profile._parsedRules) && profile._parsedRulesRef === profile.rules) {
+    return profile._parsedRules;
+  }
+  const allRules = profile.rules || [];
+  const parsed = new Array(allRules.length);
+  for (let idx = 0; idx < allRules.length; idx++) {
+    const line = allRules[idx];
+    parsed[idx] = { line, lower: String(line || '').toLowerCase(), idx, parsed: parseRuleLineParts(line) };
+  }
+  profile._parsedRules = parsed;
+  profile._parsedRulesRef = profile.rules;
+  return parsed;
+}
+
+function invalidateParsedRules(profile) {
+  if (!profile) return;
+  profile._parsedRules = null;
+  profile._parsedRulesRef = null;
+}
+
 async function openRuleProfile(id) {
-  const profile = await api.ruleProfiles(id);
-  state.editingRule = structuredClone(profile);
+  const key = String(id);
+  const cached = state.ruleProfileCache.get(key);
+  if (cached) {
+    state.editingRule = cached;
+    state.rulePage = 0;
+    renderRuleEditor();
+    return;
+  }
+  const profile = await api.ruleProfiles(key);
+  const cloned = structuredClone(profile);
+  state.ruleProfileCache.set(key, cloned);
+  state.editingRule = cloned;
   state.rulePage = 0;
   renderRuleEditor();
 }
@@ -4932,6 +5120,8 @@ function renderRuleEditor() {
         rules: profile.rules,
         groups: profile.groups
       });
+      state.ruleProfileCache.delete(String(profile.id));
+      if (saved?.id !== undefined) state.ruleProfileCache.delete(String(saved.id));
       await loadRulesView(saved.id);
       message('规则配方已保存');
     });
@@ -4947,6 +5137,7 @@ function renderRuleEditor() {
       });
       if (!ok) return;
       await api.deleteRuleProfile(profile.id);
+      state.ruleProfileCache.delete(String(profile.id));
       await loadRulesView('0');
       message('私人规则已删除');
     });
@@ -5098,6 +5289,7 @@ function renderRuleEditor() {
     b.setAttribute('role', 'tab');
     b.setAttribute('aria-selected', String(state.ruleTab === key));
     b.onclick = () => {
+      if (state.ruleTab === key) return;
       state.ruleTab = key;
       renderRuleEditor();
     };
@@ -5352,6 +5544,7 @@ function renderRuleEditor() {
         const existingSet = new Set(profile.rules || []);
         const fresh = validAdditions.filter(r => !existingSet.has(r));
         profile.rules = [...fresh, ...(profile.rules || [])];
+        invalidateParsedRules(profile);
         state.rulePage = 0;
         renderRuleEditor();
         message(fresh.length ? `已前置添加 ${fresh.length} 条规则` : '相关规则已存在');
@@ -5369,10 +5562,12 @@ function renderRuleEditor() {
   searchInput.type = 'text';
   searchInput.placeholder = '搜索域名、关键词或规则类型…';
   searchInput.value = state.ruleSearch;
+  let ruleSearchTimer = null;
   searchInput.oninput = e => {
     state.ruleSearch = e.target.value;
     state.rulePage = 0;
-    renderRuleRows();
+    if (ruleSearchTimer) clearTimeout(ruleSearchTimer);
+    ruleSearchTimer = setTimeout(renderRuleRows, 100);
   };
   searchWrap.append(searchIcon, searchInput);
 
@@ -5404,6 +5599,7 @@ function renderRuleEditor() {
     rulesArea.value = (profile.rules || []).join('\n');
     rulesArea.oninput = e => {
       profile.rules = e.target.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      invalidateParsedRules(profile);
     };
     ruleSec.append(rulesArea);
     pane.append(ruleSec);
@@ -5419,14 +5615,13 @@ function renderRuleEditor() {
     listWrap.replaceChildren();
     const q = state.ruleSearch.trim().toLowerCase();
     const tf = state.ruleTargetFilter;
-    const allRules = profile.rules || [];
+    const allParsed = ensureParsedRules(profile);
     const matched = [];
-    for (let idx = 0; idx < allRules.length; idx++) {
-      const line = allRules[idx];
-      const parsed = parseRuleLineParts(line);
-      if (tf && parsed?.target !== tf) continue;
-      if (q && !line.toLowerCase().includes(q)) continue;
-      matched.push({ line, idx, parsed });
+    for (let i = 0; i < allParsed.length; i++) {
+      const entry = allParsed[i];
+      if (tf && entry.parsed?.target !== tf) continue;
+      if (q && !entry.lower.includes(q)) continue;
+      matched.push(entry);
     }
 
     const perPage = 36;
@@ -5439,6 +5634,7 @@ function renderRuleEditor() {
       return;
     }
 
+    const frag = document.createDocumentFragment();
     for (const item of matched.slice(state.rulePage * perPage, (state.rulePage + 1) * perPage)) {
       const row = element('div', null, 'rule-item-row');
       const kindPill = element('span', item.parsed?.type || 'RULE', 'node-meta-chip rule-type-tag');
@@ -5451,18 +5647,21 @@ function renderRuleEditor() {
         const moveSel = createInlineDropdown(allTargets.map(t => [t, t]), item.parsed.target, nextTarget => {
           const updated = `${item.parsed.type},${item.parsed.value},${nextTarget}${item.parsed.hasNoResolve ? ',no-resolve' : ''}`;
           profile.rules[item.idx] = updated;
+          invalidateParsedRules(profile);
           renderRuleRows();
         });
         const delRuleBtn = actionIcon('trash', '删除此规则', () => {
           profile.rules.splice(item.idx, 1);
+          invalidateParsedRules(profile);
           renderRuleRows();
         }, false);
         row.append(moveSel, delRuleBtn);
       } else {
         row.append(element('span', item.parsed?.target || '', 'node-meta-chip rule-target-pill'));
       }
-      listWrap.append(row);
+      frag.append(row);
     }
+    listWrap.append(frag);
 
     pagination.renderPagination(pagerWrap, {
       current: state.rulePage + 1,
@@ -7657,7 +7856,7 @@ $('discover-search').oninput = event => {
   drawCards();
   if (discoverSearchTimer) clearTimeout(discoverSearchTimer);
   discoverSearchTimer = setTimeout(() => {
-    if (state.tab === 'discover') void catalog(false).catch(() => {});
+    if (state.tab === 'discover') void catalog(1).catch(() => {});
   }, 300);
 };
 $('logout').onclick = () => {
@@ -7673,8 +7872,7 @@ $('logout').onclick = () => {
   toggleAccountMenu(false);
   void perform(async () => { await api.logout(); await setUser(null); });
 };
-$('reload').onclick = () => perform(() => catalog(false));
-$('more').onclick = () => perform(() => catalog(true));
+$('reload').onclick = () => perform(() => catalog(state.discoverPage || 1));
 $('import').onclick = () => perform(openMultiSourceImportModal);
 
 api.onProgress(({ mode, completed, total }) => {
@@ -7922,7 +8120,8 @@ function cleanupTourDemo(silent = false) {
   tourActive = false;
   if (tourLayer) tourLayer.hidden = true;
   if (tourSnapshot) {
-    state.compose.sources = tourSnapshot.composeSources;
+    state.compose.sources = new Map(tourSnapshot.composeSources);
+    state.compose.sources.delete('tour-demo-source');
     if ($('save-form')?.elements?.title) {
       $('save-form').elements.title.value = tourSnapshot.composeTitle || '';
     }
@@ -7930,12 +8129,13 @@ function cleanupTourDemo(silent = false) {
     state.activeSubscriptionId = tourSnapshot.activeSubscriptionId;
     tourSnapshot = null;
   } else {
+    state.compose.sources.delete('tour-demo-source');
     state.subscriptions = (state.subscriptions || []).filter(s => !s.isTourDemo);
   }
   if (!silent) {
     drawBasket();
-    if (state.tab === 'compose') drawWorkspace();
-    if (state.tab === 'subscriptions') renderSubscriptionsCards();
+    drawWorkspace();
+    renderSubscriptionsCards();
   }
 }
 
@@ -7966,8 +8166,9 @@ function positionTourSpotlight(targetSelector) {
 
   if (rect) {
     tourSpotlight.hidden = false;
-    tourSpotlight.style.top = rect.top + 'px';
-    tourSpotlight.style.left = rect.left + 'px';
+    tourSpotlight.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0)`;
+    tourSpotlight.style.top = '0px';
+    tourSpotlight.style.left = '0px';
     tourSpotlight.style.width = rect.width + 'px';
     tourSpotlight.style.height = rect.height + 'px';
   } else {
@@ -8002,8 +8203,7 @@ function positionTourSpotlight(targetSelector) {
       left = Math.max(16, vw - cardW - 24);
     }
   }
-  tourCard.style.top = Math.round(top) + 'px';
-  tourCard.style.left = Math.round(left) + 'px';
+  tourCard.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
 }
 
 async function goToTourStep(idx) {
@@ -8012,7 +8212,7 @@ async function goToTourStep(idx) {
   const step = TOUR_STEPS[tourIndex];
 
   if (step.tab && state.tab !== step.tab) {
-    await showTab(step.tab, { restoreDiscover: step.tab === 'discover' });
+    await showTab(step.tab, { restoreDiscover: step.tab === 'discover', fromTour: true });
   }
   if (typeof step.setup === 'function') {
     step.setup();

@@ -188,6 +188,13 @@ impl Engine {
     }
 
     pub async fn probe_mirrors(&self) -> Result<Vec<MirrorProbe>, String> {
+        self.probe_mirrors_with_cb(|_| {}).await
+    }
+
+    pub async fn probe_mirrors_with_cb<F>(&self, on_item: F) -> Result<Vec<MirrorProbe>, String>
+    where
+        F: Fn(&MirrorProbe),
+    {
         let (mirrors, _) = Self::asset()?;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(6))
@@ -200,7 +207,9 @@ impl Engine {
         }
         let mut results = Vec::new();
         while let Some(item) = probes.join_next().await {
-            results.push(item.map_err(|e| format!("镜像测速中断: {e}"))?);
+            let probe = item.map_err(|e| format!("镜像测速中断: {e}"))?;
+            on_item(&probe);
+            results.push(probe);
         }
         results.sort_by_key(|item| {
             (

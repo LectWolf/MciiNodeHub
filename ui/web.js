@@ -64,6 +64,7 @@ if (!window.mcii && !window.__TAURI__?.core?.invoke && ['http:', 'https:'].inclu
         if (filters.exclusive) params.set('exclusive','1');
         if (filters.sort) params.set('sort',filters.sort);
         if (filters.q && String(filters.q).trim()) params.set('q',String(filters.q).trim());
+        if (filters.page && Number(filters.page)>=1) params.set('page',String(Number(filters.page)));
       }
       return json('/api/catalog?'+params);
     },
@@ -99,7 +100,8 @@ if (!window.mcii && !window.__TAURI__?.core?.invoke && ['http:', 'https:'].inclu
     copy:value=>navigator.clipboard.writeText(value),
     engineStatus:async()=>({installed:false}),
     engineMirrors:desktopOnly,
-    appVersion:async()=>'1.0.0',
+    appVersion:async()=>'1.0.1',
+    onEngineMirrorProbe:()=>()=>{},
     updateMirrors:desktopOnly,
     updateCheck:desktopOnly,
     updateInstall:desktopOnly,

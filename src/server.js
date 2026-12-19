@@ -919,7 +919,12 @@ export async function startServer(options={}) {
         if (privAccess?.ok) viewerCacheScope=String(user.id);
       }
     }
-    const queryKey=JSON.stringify([mine ? user.id:null,viewerCacheScope,provider,countries,testRegion,favorites ? user.id:null,exclusive,sort,search || null]);
+    const pageParam=q.get('page');
+    const pageSize=24;
+    const usePage=!after && pageParam!==null;
+    const pageNum=usePage ? Math.max(1,Math.min(5000,Number.parseInt(pageParam || '1',10) || 1)) : 1;
+    const excludeFull=!mine && sort==='availability';
+    const queryKey=JSON.stringify([mine ? user.id:null,viewerCacheScope,provider,countries,testRegion,favorites ? user.id:null,exclusive,excludeFull,sort,search || null]);
     const sortKey=hash(queryKey).toString('hex').slice(0,16);
     let cursor=[null,null,null];
     if (after) {
@@ -930,7 +935,7 @@ export async function startServer(options={}) {
           isNaN(Date.parse(date)) || !uuid.test(id)) throw new HttpError(422,'目录游标无效');
     }
     const epoch=await get('catalog-revision') || '0';
-    const path=key('catalog',epoch,sortKey,after || 'first');
+    const path=key('catalog',epoch,sortKey,after ? after : ('p:' + pageNum));
     const cached=await cache.get(path);
     if (cached) return JSON.parse(cached);
     const score={
@@ -941,8 +946,8 @@ export async function startServer(options={}) {
       nodes:'s.node_count',updated:'0'
     }[sort];
     const searchPattern=search ? `%${search}%` : null;
-    const {rows}=await db.query(`WITH filtered AS NOT MATERIALIZED (
-      SELECT s.id,s.updated_at,${score} AS score FROM sources s JOIN accounts a ON a.id=s.owner_id
+    const offset=usePage ? (pageNum - 1) * pageSize : 0;
+    const baseFilter=`FROM sources s JOIN accounts a ON a.id=s.owner_id
       WHERE ($1::bigint IS NOT NULL OR s.enabled) AND a.enabled
         AND ($1::bigint IS NULL OR s.owner_id=$1)
         AND ($1::bigint IS NOT NULL OR NOT s.is_private OR s.owner_id=$10::bigint OR EXISTS (
@@ -955,23 +960,39 @@ export async function startServer(options={}) {
         AND ($11::boolean=false OR s.owner_id=$10::bigint OR (s.is_private AND EXISTS (
           SELECT 1 FROM source_shares sh WHERE sh.source_id=s.id AND sh.account_id=$10::bigint)))
         AND ($9::text IS NULL OR lower(s.title) LIKE $9 OR lower(a.display_name) LIKE $9)
-    ), page AS MATERIALIZED (
-      SELECT id,updated_at,score FROM filtered
-      WHERE $6::int IS NULL OR (score,updated_at,id)<($6,$7::timestamptz,$8::uuid)
-      ORDER BY score DESC,updated_at DESC,id DESC LIMIT 25
-    )
-    SELECT ${cardColumns},
-      (s.is_private AND s.owner_id<>$10::bigint) AS shared_with_me,
-      p.score,
-      to_char(p.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,r.reporters,r.passed,r.failed
-    FROM page p JOIN sources s ON s.id=p.id JOIN accounts a ON a.id=s.owner_id LEFT JOIN LATERAL (
-      SELECT count(*)::int AS reporters,coalesce(sum(q.passed),0)::int AS passed,coalesce(sum(q.failed),0)::int AS failed
-      FROM usage_reports q WHERE q.source_id=s.id AND q.account_id<>s.owner_id AND q.source_version=s.version AND q.tested_at>now()-interval '${testWindow} days'
-    ) r ON true ORDER BY p.score DESC,p.updated_at DESC,p.id DESC`,
-    [mine ? user.id:null,provider,countries.length ? countries : null,testRegion,favorites ? user.id:null,...cursor.slice(0,3),searchPattern,user.id,exclusive]);
-    const items=rows.slice(0,24);
+        AND ($12::boolean=false OR s.max_users IS NULL OR (
+          SELECT count(DISTINCT sub.owner_id)::int FROM subscriptions sub
+          WHERE sub.source_ids @> ARRAY[s.id] AND sub.owner_id <> s.owner_id
+        ) < s.max_users)`;
+    const filterArgs=[mine ? user.id:null,provider,countries.length ? countries : null,testRegion,favorites ? user.id:null,...cursor.slice(0,3),searchPattern,user.id,exclusive,excludeFull];
+    const [{rows},{rows:countRows}]=await Promise.all([
+      db.query(`WITH filtered AS NOT MATERIALIZED (
+        SELECT s.id,s.updated_at,${score} AS score ${baseFilter}
+      ), page AS MATERIALIZED (
+        SELECT id,updated_at,score FROM filtered
+        WHERE $6::int IS NULL OR (score,updated_at,id)<($6,$7::timestamptz,$8::uuid)
+        ORDER BY score DESC,updated_at DESC,id DESC LIMIT 25 OFFSET $13::int
+      )
+      SELECT ${cardColumns},
+        (s.is_private AND s.owner_id<>$10::bigint) AS shared_with_me,
+        p.score,
+        to_char(p.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,r.reporters,r.passed,r.failed
+      FROM page p JOIN sources s ON s.id=p.id JOIN accounts a ON a.id=s.owner_id LEFT JOIN LATERAL (
+        SELECT count(*)::int AS reporters,coalesce(sum(q.passed),0)::int AS passed,coalesce(sum(q.failed),0)::int AS failed
+        FROM usage_reports q WHERE q.source_id=s.id AND q.account_id<>s.owner_id AND q.source_version=s.version AND q.tested_at>now()-interval '${testWindow} days'
+      ) r ON true ORDER BY p.score DESC,p.updated_at DESC,p.id DESC`,
+      [...filterArgs,offset]),
+      !after ? db.query(`SELECT count(*)::int AS total ${baseFilter} AND ($6::int IS NULL OR true) AND ($7::timestamptz IS NULL OR true) AND ($8::uuid IS NULL OR true)`,filterArgs) : Promise.resolve({rows:[{total:null}]})
+    ]);
+    const items=rows.slice(0,pageSize);
     const last=items.at(-1);
-    const result={items,next:rows.length>24 ? Buffer.from(JSON.stringify([last.score,last.cursor_time,last.id,sortKey])).toString('base64url') : null};
+    const total=countRows?.[0]?.total ?? null;
+    const totalPages=total!==null ? Math.max(1,Math.ceil(total/pageSize)) : null;
+    const result={
+      items,
+      next:rows.length>pageSize ? Buffer.from(JSON.stringify([last.score,last.cursor_time,last.id,sortKey])).toString('base64url') : null,
+      ...(total!==null ? { total, page:pageNum, pageSize, totalPages } : {})
+    };
     await cache.set(path,JSON.stringify(result),{EX:30});
     return result;
   }
@@ -1326,7 +1347,15 @@ export async function startServer(options={}) {
       }
       if (!bytes?.length) throw new HttpError(404,'头像不存在');
       const etag=`"av-${accountId}-${Math.max(1,Number(row.avatar_version || 1))}"`;
-      const headers={'Content-Type':mime,'ETag':etag,'Cache-Control':'public, max-age=86400','X-Content-Type-Options':'nosniff','Content-Length':bytes.length};
+      const headers={
+        'Content-Type':mime,
+        'ETag':etag,
+        'Cache-Control':'public, max-age=86400',
+        'X-Content-Type-Options':'nosniff',
+        'Cross-Origin-Resource-Policy':'cross-origin',
+        'Access-Control-Allow-Origin':'*',
+        'Content-Length':bytes.length
+      };
       if (req.headers['if-none-match']===etag) {
         res.writeHead(304,headers);
         return res.end();

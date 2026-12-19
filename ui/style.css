@@ -1520,8 +1520,7 @@ label { display: grid; gap: 6px; font-weight: 550; font-size: 13px; }
   display: grid;
   place-items: center;
   padding: 16px;
-  background: light-dark(#09090b55, #000000a6);
-  backdrop-filter: blur(4px);
+  background: light-dark(#09090b6b, #000000b8);
 }
 #engine-modal { z-index: 78; }
 #app-modal { z-index: 88; }
@@ -2309,19 +2308,28 @@ button.danger-soft:hover:not(:disabled) {
 .tour-demo-pill { background:var(--tint); border-color:var(--tint-border); color:var(--accent); }
 .subscription-config[data-tour-demo="1"] { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent), var(--shadow); }
 
+.cards { contain: layout style; }
+.node-grid { contain: layout style; }
+.rule-rows-list { contain: layout style; }
+.mirror-latency .is-probing { display:inline-flex; align-items:center; gap:5px; color:var(--accent); font-size:12px; font-weight:600; }
+.mirror-latency .is-probing .ui-icon { width:14px; height:14px; animation:spin .85s linear infinite; }
+
 /* Spotlight Onboarding Tutorial */
 .tour-layer { position:fixed; inset:0; z-index:210; }
-.tour-backdrop { position:fixed; inset:0; background:transparent; }
+.tour-backdrop { position:fixed; inset:0; background:rgba(6, 9, 15, 0.56); pointer-events:auto; }
 .tour-spotlight {
   position:fixed;
   border-radius:12px;
   border:2px solid var(--accent);
-  box-shadow:0 0 0 9999px rgba(6, 9, 15, 0.66), 0 0 24px rgba(16, 185, 129, 0.25);
+  box-shadow:0 0 0 4px rgba(16, 185, 129, 0.24), 0 8px 28px rgba(0, 0, 0, 0.28);
   pointer-events:none;
-  transition:top 220ms cubic-bezier(.22,1,.36,1), left 220ms cubic-bezier(.22,1,.36,1), width 220ms cubic-bezier(.22,1,.36,1), height 220ms cubic-bezier(.22,1,.36,1);
+  will-change:transform, width, height;
+  transition:transform 160ms cubic-bezier(.22,1,.36,1), width 160ms cubic-bezier(.22,1,.36,1), height 160ms cubic-bezier(.22,1,.36,1);
 }
 .tour-card {
   position:fixed;
+  top:0;
+  left:0;
   width:min(460px, calc(100vw - 32px));
   border-radius:16px;
   border:1px solid var(--field-line);
@@ -2330,7 +2338,8 @@ button.danger-soft:hover:not(:disabled) {
   display:grid;
   overflow:hidden;
   z-index:212;
-  transition:top 220ms cubic-bezier(.22,1,.36,1), left 220ms cubic-bezier(.22,1,.36,1);
+  will-change:transform;
+  transition:transform 160ms cubic-bezier(.22,1,.36,1);
 }
 .tour-card-head {
   display:flex; align-items:center; justify-content:space-between; gap:10px;

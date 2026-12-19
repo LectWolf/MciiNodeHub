@@ -333,6 +333,7 @@ struct CatalogFilters {
     exclusive: Option<bool>,
     sort: Option<String>,
     q: Option<String>,
+    page: Option<u32>,
 }
 
 fn decimal_id(id: &str, allow_zero: bool) -> Result<&str, String> {
@@ -519,6 +520,9 @@ async fn mcii_catalog(
         }
         if filters.exclusive == Some(true) {
             q.append_pair("exclusive", "1");
+        }
+        if let Some(p) = filters.page.filter(|v| *v >= 1) {
+            q.append_pair("page", &p.to_string());
         }
     }
     let path = format!("{}?{}", url.path(), url.query().unwrap_or(""));
@@ -1053,8 +1057,16 @@ async fn mcii_engine_install(
 }
 
 #[tauri::command]
-async fn mcii_engine_mirrors(state: State<'_, AppState>) -> Result<Vec<MirrorProbe>, String> {
-    state.engine.probe_mirrors().await
+async fn mcii_engine_mirrors(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<MirrorProbe>, String> {
+    state
+        .engine
+        .probe_mirrors_with_cb(|probe| {
+            let _ = app.emit("mcii:engine-mirror-probe", probe);
+        })
+        .await
 }
 
 #[tauri::command]

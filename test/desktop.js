@@ -270,6 +270,14 @@ test('Tauri desktop exercises discovery, publishing, subscription editing, proxy
   await page.locator('#tour-next').click();
   await page.locator('#tour-layer').waitFor({ state: 'hidden' });
   assert.equal(await page.locator('[data-tour-demo="1"]').count(), 0);
+  // Verify compose has NO lingering tour demo source after exiting tour
+  await page.locator('[data-tab="compose"]').click();
+  await show('#compose');
+  assert.doesNotMatch(await page.locator('#compose').textContent(), /教程示例来源|我的首个测试订阅/);
+  await page.locator('[data-tab="discover"]').click();
+  await show('#discover');
+  assert.equal(await page.locator('#more').count(), 0);
+  assert.equal(await page.locator('#discover-pagination').count(), 1);
   assert.equal(await page.locator('#subscriptions-list .subscription-config').count(), 0);
   await page.locator('[data-tab=publish]').click();
 
@@ -452,7 +460,7 @@ test('Tauri desktop exercises discovery, publishing, subscription editing, proxy
   await page.locator('#settings-concurrency-presets [data-concurrency="32"]').click();
   await capture('desktop-settings-light');
   await page.locator('#settings-nav [data-settings-tab="update"]').click();
-  await waitText('#update-current-version', 'v1.0.0');
+  await waitText('#update-current-version', 'v1.0.1');
   await page.locator('#update-mirror-list [data-update-mirror="ghfast"]').getByText('推荐 · 最快').waitFor({ state: 'visible' });
   await page.locator('#update-release-box').getByText(/v9\.9\.9/).first().waitFor({ state: 'visible' });
   await capture('desktop-settings-update-light');
