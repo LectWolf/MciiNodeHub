@@ -58,19 +58,20 @@ jobs:
           "tag=v$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
           # Sync version into package.json, src-tauri/tauri.conf.json and src-tauri/Cargo.toml
-          node -e "
-            const fs = require('fs');
-            const v = '$v';
-            for (const f of ['package.json', 'src-tauri/tauri.conf.json']) {
-              const obj = JSON.parse(fs.readFileSync(f, 'utf8'));
-              obj.version = v;
-              fs.writeFileSync(f, JSON.stringify(obj, null, 2) + '\n');
-            }
-            const cargoPath = 'src-tauri/Cargo.toml';
-            let cargo = fs.readFileSync(cargoPath, 'utf8');
-            cargo = cargo.replace(/^version = \"[^\"]+\"/m, 'version = \"' + v + '\"');
-            fs.writeFileSync(cargoPath, cargo);
-          "
+          $env:RELEASE_VERSION = $v
+          @'
+          import fs from 'node:fs';
+          const v = process.env.RELEASE_VERSION;
+          for (const f of ['package.json', 'src-tauri/tauri.conf.json']) {
+            const obj = JSON.parse(fs.readFileSync(f, 'utf8'));
+            obj.version = v;
+            fs.writeFileSync(f, JSON.stringify(obj, null, 2) + '\n');
+          }
+          const cargoPath = 'src-tauri/Cargo.toml';
+          let cargo = fs.readFileSync(cargoPath, 'utf8');
+          cargo = cargo.replace(/^version = "[^"]+"/m, 'version = "' + v + '"');
+          fs.writeFileSync(cargoPath, cargo);
+          '@ | node --input-type=module -
 
       - name: Install Node dependencies
         run: npm ci
@@ -80,13 +81,10 @@ jobs:
           npm test
           npm run test:rust
 
-      - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
-
       - name: Build Windows Desktop Bundle
         shell: pwsh
         run: |
-          cargo tauri build --manifest-path src-tauri/Cargo.toml --bundles nsis
+          npx --yes @tauri-apps/cli@^2 build --bundles nsis
 
       - name: Prepare Release Artifacts & SHA-256 Checksums
         id: artifacts
@@ -145,25 +143,26 @@ jobs:
           R2_OBJECT_PREFIX: ${{ vars.R2_OBJECT_PREFIX || 'releases' }}
           PRIMARY_HASH: ${{ steps.artifacts.outputs.primary_hash }}
           PRIMARY_FILE: ${{ steps.artifacts.outputs.primary_file }}
+        shell: pwsh
         run: |
-          node --input-type=module -e "
-            import { uploadToR2 } from './src/release-dist.js';
-            const required = ['R2_ACCOUNT_ID','R2_BUCKET','R2_ACCESS_KEY_ID','R2_SECRET_ACCESS_KEY','R2_PUBLIC_BASE_URL'];
-            if (required.some(k => !process.env[k])) {
-              console.log('R2 secrets not configured, skipping R2 upload.');
-              process.exit(0);
+          @'
+          import { uploadToR2 } from './src/release-dist.js';
+          const required = ['R2_ACCOUNT_ID','R2_BUCKET','R2_ACCESS_KEY_ID','R2_SECRET_ACCESS_KEY','R2_PUBLIC_BASE_URL'];
+          if (required.some(k => !process.env[k])) {
+            console.log('R2 secrets not configured, skipping R2 upload.');
+            process.exit(0);
+          }
+          const res = await uploadToR2('dist-release/' + process.env.PRIMARY_FILE, {
+            fileName: process.env.PRIMARY_FILE,
+            sha256: process.env.PRIMARY_HASH,
+            config: {
+              r2AccountId: process.env.R2_ACCOUNT_ID,
+              r2Bucket: process.env.R2_BUCKET,
+              r2AccessKeyId: process.env.R2_ACCESS_KEY_ID,
+              r2SecretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
+              r2PublicBaseUrl: process.env.R2_PUBLIC_BASE_URL,
+              r2ObjectPrefix: process.env.R2_OBJECT_PREFIX
             }
-            const res = await uploadToR2('dist-release/' + process.env.PRIMARY_FILE, {
-              fileName: process.env.PRIMARY_FILE,
-              sha256: process.env.PRIMARY_HASH,
-              config: {
-                r2AccountId: process.env.R2_ACCOUNT_ID,
-                r2Bucket: process.env.R2_BUCKET,
-                r2AccessKeyId: process.env.R2_ACCESS_KEY_ID,
-                r2SecretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
-                r2PublicBaseUrl: process.env.R2_PUBLIC_BASE_URL,
-                r2ObjectPrefix: process.env.R2_OBJECT_PREFIX
-              }
-            });
-            console.log('Uploaded to Cloudflare R2:', res.publicUrl);
-          "
+          });
+          console.log('Uploaded to Cloudflare R2:', res.publicUrl);
+          '@ | node --input-type=module -
