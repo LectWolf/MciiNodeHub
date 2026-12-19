@@ -17,13 +17,14 @@ const secretPattern=/^[a-f0-9]{64}$/;
 const secret=()=>randomBytes(32).toString('hex');
 const digest=value=>createHash('sha256').update(value).digest('base64url');
 
-function browserPage(res,status,title,content,cookie) {
+function browserPage(res,status,title,content,cookie,variant='info') {
+  const badgeGlyph = variant === 'ok' ? '✓' : variant === 'error' ? '!' : '•';
   res.writeHead(status,{
     'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer',
-    'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'",
     ...(cookie && {'Set-Cookie':cookie})
   });
-  res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · MCII</title><link rel="stylesheet" href="/portal.css"></head><body><main class="access-card"><h1>${title}</h1>${content}</main></body></html>`);
+  res.end(`<!doctype html><html lang="zh-CN" data-theme="system"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · MCII 节点共享</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/portal.css"></head><body class="oauth-body"><main class="access-card is-${variant}"><div class="access-brand"><img src="/assets/mcii-logo-mark.svg" alt="" width="32" height="32"><span>MCII 节点共享</span></div><div class="access-badge" aria-hidden="true">${badgeGlyph}</div><h1>${title}</h1><div class="access-desc">${content}</div><a class="access-home-link" href="/">返回首页</a></main></body></html>`);
 }
 
 async function pairingCode(req) {
@@ -226,7 +227,7 @@ export function oauthRoutes({db,cache,key,throttle,accountFor,issueSession,origi
   const redisKey=(type,value)=>key('oauth',type,digest(value));
   const take=async (slot,raw)=>cache.eval("if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0",
     {keys:[slot],arguments:[raw]});
-  const expire=(res)=>browserPage(res,410,'授权已过期','<p>请返回 MCII，重新发起授权。</p>');
+  const expire=(res)=>browserPage(res,410,'授权链接已过期','<p>该授权请求已失效或已被使用，请返回 MCII 客户端重新发起。</p>',undefined,'error');
 
   async function handleOAuth(req,res,url) {
     const creds=await runtimeCredentials();
@@ -263,21 +264,13 @@ export function oauthRoutes({db,cache,key,throttle,accountFor,issueSession,origi
       return send(res,200,await issueSession(account));
     }
     const launch=url.pathname.match(/^\/api\/auth\/oauth\/browser\/([a-f0-9]{64})$/)?.[1];
-    if (launch && ['GET','POST'].includes(req.method)) {
+    if (launch && req.method==='GET') {
       const slot=redisKey('launch',launch);
       const raw=await cache.get(slot);
       if (!raw) return expire(res);
       const draft=JSON.parse(raw);
       const provider=providers[draft.provider];
       if (!creds[draft.provider]?.id) return expire(res);
-      const prompt=(status,error='')=>browserPage(res,status,`继续使用 ${provider.label} ${draft.ownerId ? '绑定' : '登录'}`,
-        `<p>请输入发起授权的 MCII 窗口中显示的 6 位验证码。</p><form method="post" class="access-form"><label>验证码<input name="code" inputmode="numeric" required maxlength="6" pattern="[0-9]{6}" autocomplete="off"></label>${error}<button class="cta-primary" type="submit">继续授权</button></form>`);
-      if (req.method==='GET') return prompt(200);
-      await throttle(['oauth-pair',digest(launch)],6,lifetime);
-      const code=await pairingCode(req);
-      if (!/^[0-9]{6}$/.test(code) || !timingSafeEqual(Buffer.from(code),Buffer.from(draft.code))) {
-        return prompt(400,'<p role="alert">验证码有误，请检查后重试。</p>');
-      }
       if (!await take(slot,raw)) return expire(res);
       const state=secret(), nonce=secret(), verifier=secret();
       await cache.set(redisKey('state',state),JSON.stringify({
@@ -289,7 +282,7 @@ export function oauthRoutes({db,cache,key,throttle,accountFor,issueSession,origi
         state,scope:provider.scope,code_challenge:digest(verifier),code_challenge_method:'S256'
       }).toString();
       const cookie=`mcii_oauth_${state}=${nonce}; HttpOnly; SameSite=Lax; Path=${new URL(draft.callback).pathname}; Max-Age=${lifetime}${draft.callback.startsWith('https:') ? '; Secure' : ''}`;
-      res.writeHead(303,{Location:authorization.href,'Set-Cookie':cookie,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
+      res.writeHead(302,{Location:authorization.href,'Set-Cookie':cookie,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
       return res.end();
     }
     const name=url.pathname.match(/^\/api\/(?:v1\/)?auth\/oauth\/(github|linuxdo)\/callback$/)?.[1];
@@ -313,8 +306,9 @@ export function oauthRoutes({db,cache,key,throttle,accountFor,issueSession,origi
       const stored=await cache.set(draft.resultKey,JSON.stringify(result),{XX:true,EX:120});
       if (!stored) return expire(res);
       const cookie=`mcii_oauth_${state}=; HttpOnly; SameSite=Lax; Path=${url.pathname}; Max-Age=0${draft.callback.startsWith('https:') ? '; Secure' : ''}`;
-      return browserPage(res,result.error ? 400 : 200,result.error ? '授权失败' : '浏览器授权完成',
-        result.error ? '<p>请返回 MCII 查看提示或重试。</p>' : '<p>请返回 MCII 完成登录或绑定。现在可以关闭此页面。</p>',cookie);
+      return browserPage(res,result.error ? 400 : 200,result.error ? '授权未能完成' : '授权成功，正在返回客户端',
+        result.error ? `<p>${result.error}。请返回 MCII 客户端重试。</p>` : '<p>已完成身份授权，MCII 客户端将在数秒内自动接续登录或绑定。现在可以安全关闭此页面。</p>',
+        cookie,result.error ? 'error' : 'ok');
     }
     throw new HttpError(404,'接口不存在');
   }

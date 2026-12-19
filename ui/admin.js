@@ -881,6 +881,110 @@
     renderRankingSubscriptions(an);
     renderActivityBarChart(an);
     renderDistributionCards(an);
+    renderPromoClickChart(an);
+  }
+
+  function renderPromoClickChart(data) {
+    const wrap = $('chart-promo-wrap');
+    const summary = $('chart-promo-summary');
+    const sub = $('chart-promo-sub');
+    if (!wrap) return;
+    wrap.replaceChildren();
+    const promo = data?.promo || { humanClicks: 0, botClicks: 0, totalClicks: 0, uniqueHumans: 0, uniqueBots: 0 };
+    const total = Number(promo.totalClicks || 0);
+    const humanPct = total > 0 ? Math.round((promo.humanClicks / total) * 100) : 0;
+    if (sub) {
+      sub.textContent = data?.range === '24h'
+        ? '按小时统计 · 区分真人交互点击与爬虫 / 机器人抓取'
+        : `近 ${data?.days || 7} 天按日统计 · 区分真人交互点击与爬虫 / 机器人抓取`;
+    }
+    if (summary) {
+      const mkPill = (cls, label, val) => {
+        const span = document.createElement('span');
+        span.className = `adm-promo-pill${cls ? ' ' + cls : ''}`;
+        span.append(document.createTextNode(`${label} `));
+        const b = document.createElement('strong');
+        b.textContent = val;
+        span.append(b);
+        return span;
+      };
+      summary.replaceChildren(
+        mkPill('is-human', '真人', `${promo.humanClicks} 次（去重 ${promo.uniqueHumans}）`),
+        mkPill('is-bot', '爬虫', `${promo.botClicks} 次（去重 ${promo.uniqueBots}）`),
+        mkPill('', '真人占比', total > 0 ? `${humanPct}%` : '—')
+      );
+    }
+
+    const series = data?.series || [];
+    if (!series.length) {
+      wrap.innerHTML = '<div class="adm-chart-empty">暂无广告位点击数据</div>';
+      return;
+    }
+    const W = 980, H = 210;
+    const padL = 38, padR = 16, padT = 16, padB = 30;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const maxVal = Math.max(4, ...series.flatMap(d => [Number(d.promoHuman || 0), Number(d.promoBot || 0)]));
+    const slotW = plotW / series.length;
+    const barW = Math.max(5, Math.min(16, slotW * 0.36));
+
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const mk = (tag, attrs = {}) => {
+      const node = document.createElementNS(svgNS, tag);
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+      return node;
+    };
+    const svg = mk('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': '首页广告位真人与爬虫点击柱状图' });
+
+    for (let s = 0; s <= 4; s++) {
+      const y = padT + (s / 4) * plotH;
+      svg.append(mk('line', { x1: padL, y1: y, x2: W - padR, y2: y, stroke: 'var(--border)', 'stroke-dasharray': s === 4 ? '' : '3 4' }));
+      const lbl = mk('text', { x: padL - 6, y: y + 4, 'text-anchor': 'end', fill: 'var(--muted)', 'font-size': '10.5' });
+      lbl.textContent = String(Math.round(maxVal * (1 - s / 4)));
+      svg.append(lbl);
+    }
+
+    const step = Math.max(1, Math.ceil(series.length / 10));
+    series.forEach((d, i) => {
+      const hv = Number(d.promoHuman || 0);
+      const bv = Number(d.promoBot || 0);
+      const slotX = padL + i * slotW;
+      const cx = slotX + slotW / 2;
+      const hHuman = (hv / maxVal) * plotH;
+      const hBot = (bv / maxVal) * plotH;
+      const band = mk('rect', { x: slotX + 1, y: padT, width: Math.max(2, slotW - 2), height: plotH, rx: 4, fill: 'var(--accent-soft)', opacity: '0.45', visibility: 'hidden' });
+      const r1 = mk('rect', { x: cx - barW - 1, y: padT + plotH - hHuman, width: barW, height: Math.max(hHuman, 1), rx: 3, fill: '#10b981', class: 'adm-chart-bar' });
+      const r2 = mk('rect', { x: cx + 1, y: padT + plotH - hBot, width: barW, height: Math.max(hBot, 1), rx: 3, fill: '#f43f5e', class: 'adm-chart-bar' });
+      r1.style.setProperty('--bar-delay', `${Math.min(i * 12, 220)}ms`);
+      r2.style.setProperty('--bar-delay', `${Math.min(i * 12 + 30, 260)}ms`);
+      const hit = mk('rect', { x: slotX, y: padT, width: slotW, height: plotH, fill: 'transparent', cursor: 'crosshair' });
+      const sum = hv + bv;
+      hit.addEventListener('pointerenter', ev => {
+        band.setAttribute('visibility', 'visible');
+        showChartPopover({
+          title: d.day,
+          badge: data?.range === '24h' ? '北京时间' : dayBadge(d.day),
+          rows: [
+            { label: '真人交互点击', value: `${hv} 次`, color: '#10b981' },
+            { label: '爬虫 / 机器人', value: `${bv} 次`, color: '#f43f5e' }
+          ],
+          foot: { label: '合计跳转', value: sum > 0 ? `${sum} 次（真人 ${Math.round((hv / sum) * 100)}%）` : '0 次' }
+        }, ev.clientX, ev.clientY);
+      });
+      hit.addEventListener('pointermove', ev => positionChartPopover(ev.clientX, ev.clientY));
+      hit.addEventListener('pointerleave', () => {
+        band.setAttribute('visibility', 'hidden');
+        hideChartPopover();
+      });
+      svg.append(band, r1, r2, hit);
+
+      if (i % step === 0 || i === series.length - 1) {
+        const tl = mk('text', { x: cx, y: H - 10, 'text-anchor': 'middle', fill: 'var(--muted)', 'font-size': '10.5' });
+        tl.textContent = d.label || d.day;
+        svg.append(tl);
+      }
+    });
+    wrap.append(svg);
   }
 
   function makeAvatarEl(name, url, small = false) {

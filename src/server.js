@@ -327,6 +327,19 @@ function normalizeSafeHttpUrl(raw, maxLen = 240) {
   return '';
 }
 
+const PROMO_BOT_RE = /bot|crawl|spider|slurp|mediapartners|facebookexternalhit|whatsapp|telegram|discord|twitterbot|linkedinbot|bingpreview|duckduckbot|baiduspider|yandex|sogou|bytespider|petalbot|semrush|ahrefs|mj12bot|dotbot|gptbot|claudebot|oai-searchbot|google-inspectiontool|lighthouse|pagespeed|headlesschrome|phantomjs|playwright|puppeteer|selenium|webdriver|curl|wget|python-requests|python-urllib|httpx|aiohttp|go-http-client|okhttp|axios|node-fetch|undici|java\/|libwww|scrapy|httpclient|postman|insomnia|uptimerobot|statuscake|pingdom|monitor/i;
+
+function classifyPromoVisitor(req, url) {
+  if (req.method === 'HEAD') return { isBot: true, reason: 'head' };
+  const ua = String(req.headers['user-agent'] || '').trim();
+  if (!ua || ua.length < 12) return { isBot: true, reason: 'empty_ua' };
+  if (PROMO_BOT_RE.test(ua)) return { isBot: true, reason: 'ua_bot' };
+  const purpose = String(req.headers['sec-purpose'] || req.headers['purpose'] || '').toLowerCase();
+  if (purpose.includes('prefetch') || purpose.includes('preview')) return { isBot: true, reason: 'prefetch' };
+  if (url.searchParams.get('h') !== '1' && !req.headers['accept-language']) return { isBot: true, reason: 'no_lang' };
+  return { isBot: false, reason: 'human' };
+}
+
 function avatarUrlFor(row) {
   if (row?.avatar_version > 0 || row?.avatar) {
     return `/api/avatars/${row.id}?v=${Math.max(1, Number(row.avatar_version || 1))}`;
@@ -1409,6 +1422,9 @@ export async function startServer(options={}) {
         await db.query('DELETE FROM email_codes WHERE expires_at < now()');
         await db.query('DELETE FROM sessions WHERE expires_at < now()');
         await db.query("DELETE FROM pull_stats_hourly WHERE hour < now() - interval '72 hours'");
+        await db.query("DELETE FROM promo_clicks_hourly WHERE hour < now() - interval '14 days'").catch(()=>{});
+        await db.query("DELETE FROM promo_clicks_daily WHERE day < (now() AT TIME ZONE 'Asia/Shanghai')::date - 90").catch(()=>{});
+        await db.query("DELETE FROM promo_click_uniques WHERE day < (now() AT TIME ZONE 'Asia/Shanghai')::date - 60").catch(()=>{});
         lastCleanupAt=Date.now();
       }
       if (enableScheduler && Date.now()-lastGithubSyncAt>=1800000) {
@@ -1649,6 +1665,45 @@ export async function startServer(options={}) {
       const headers={'Cache-Control':'public, max-age=0, must-revalidate','ETag':etag};
       if (req.headers['if-none-match']===etag) return send(res,304,null,headers);
       return send(res,200,data,headers);
+    }
+    if (path==='/go/promo' && ['GET','HEAD'].includes(method)) {
+      const site=await loadSiteSettings();
+      if (!site.cornerPromoEnabled || !site.cornerPromoUrl) {
+        throw new HttpError(404,'推广入口未启用');
+      }
+      const {isBot}=classifyPromoVisitor(req,url);
+      const humanInc=isBot ? 0 : 1;
+      const botInc=isBot ? 1 : 0;
+      const visitorHash=hash(ipFor(req,trustedCidrs)+'|'+String(req.headers['user-agent'] || '').slice(0,120)).toString('hex').slice(0,16);
+      try {
+        await Promise.all([
+          db.query(`INSERT INTO promo_clicks_hourly(hour,human_clicks,bot_clicks)
+            VALUES(date_trunc('hour',now()),$1,$2)
+            ON CONFLICT(hour) DO UPDATE SET
+              human_clicks=promo_clicks_hourly.human_clicks+excluded.human_clicks,
+              bot_clicks=promo_clicks_hourly.bot_clicks+excluded.bot_clicks`,[humanInc,botInc]),
+          db.query(`INSERT INTO promo_clicks_daily(day,human_clicks,bot_clicks)
+            VALUES((now() AT TIME ZONE 'Asia/Shanghai')::date,$1,$2)
+            ON CONFLICT(day) DO UPDATE SET
+              human_clicks=promo_clicks_daily.human_clicks+excluded.human_clicks,
+              bot_clicks=promo_clicks_daily.bot_clicks+excluded.bot_clicks`,[humanInc,botInc]),
+          db.query(`INSERT INTO promo_click_uniques(day,visitor_hash,is_bot)
+            VALUES((now() AT TIME ZONE 'Asia/Shanghai')::date,$1,$2)
+            ON CONFLICT(day,visitor_hash) DO NOTHING`,[visitorHash,isBot])
+        ]);
+        await Promise.all([
+          cache.del(key('admin-analytics','24h')),
+          cache.del(key('admin-analytics','7d')),
+          cache.del(key('admin-analytics','30d'))
+        ]).catch(()=>{});
+      } catch {}
+      res.writeHead(302,{
+        'Location':site.cornerPromoUrl,
+        'Cache-Control':'no-store',
+        'Referrer-Policy':'no-referrer',
+        'X-Robots-Tag':'noindex, nofollow'
+      });
+      return res.end();
     }
     if (path==='/api/public/sources' && method==='GET') {
       const page=Math.max(1,Number.parseInt(url.searchParams.get('page') || '1',10) || 1);

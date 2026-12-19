@@ -1260,3 +1260,26 @@ textarea:-webkit-autofill:focus {
     transform: none !important;
   }
 }
+
+.adm-promo-chart-card { margin-top: 14px; }
+.adm-promo-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.adm-promo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2, var(--bg));
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.adm-promo-pill strong { color: var(--text); font-weight: 700; }
+.adm-promo-pill.is-human strong { color: #10b981; }
+.adm-promo-pill.is-bot strong { color: #f43f5e; }

@@ -329,7 +329,7 @@ impl ProxyManager {
             .map(ToString::to_string)
             .unwrap_or_else(|| settings.outbound_mode.clone());
         let tun_enabled = input.tun.unwrap_or(false);
-        let system_proxy = input.system_proxy.unwrap_or(true);
+        let system_proxy = input.system_proxy.unwrap_or(false);
 
         if tun_enabled && !is_elevated() {
             return Err("TUN_REQUIRES_ADMIN".to_string());
@@ -1604,8 +1604,6 @@ impl ProxyManager {
                 prev.server.as_deref(),
                 prev.override_list.as_deref(),
             );
-        } else {
-            let _ = write_sys_proxy(0, None, None);
         }
         Ok(())
     }

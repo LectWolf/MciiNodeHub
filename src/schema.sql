@@ -194,3 +194,25 @@ CREATE INDEX IF NOT EXISTS node_reports_tested_at ON node_reports(tested_at);
 
 ALTER TABLE sources ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
 CREATE INDEX IF NOT EXISTS sources_created ON sources(created_at DESC, id DESC) WHERE enabled;
+
+CREATE TABLE IF NOT EXISTS promo_clicks_hourly (
+  hour timestamptz NOT NULL PRIMARY KEY,
+  human_clicks integer NOT NULL DEFAULT 0,
+  bot_clicks integer NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS promo_clicks_hourly_hour ON promo_clicks_hourly(hour DESC);
+
+CREATE TABLE IF NOT EXISTS promo_clicks_daily (
+  day date NOT NULL PRIMARY KEY,
+  human_clicks integer NOT NULL DEFAULT 0,
+  bot_clicks integer NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS promo_clicks_daily_day ON promo_clicks_daily(day DESC);
+
+CREATE TABLE IF NOT EXISTS promo_click_uniques (
+  day date NOT NULL,
+  visitor_hash text NOT NULL,
+  is_bot boolean NOT NULL DEFAULT false,
+  PRIMARY KEY(day, visitor_hash)
+);
+CREATE INDEX IF NOT EXISTS promo_click_uniques_day ON promo_click_uniques(day DESC);

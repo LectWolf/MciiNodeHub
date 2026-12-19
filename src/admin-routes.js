@@ -145,7 +145,7 @@ export function createAdminHandlers({
       ];
 
       if (range === '24h') {
-        const [{ rows: series }, { rows: [fmtRow] }, { rows: topSubscriptions }, { rows: topCountries }, { rows: [authRow] }] = await Promise.all([
+        const [{ rows: series }, { rows: [fmtRow] }, { rows: topSubscriptions }, { rows: [promoUniqRow] }, { rows: topCountries }, { rows: [authRow] }] = await Promise.all([
           db.query(`WITH hours AS (
               SELECT generate_series(date_trunc('hour', now()) - interval '23 hours', date_trunc('hour', now()), interval '1 hour') AS hour
             ),
@@ -164,6 +164,10 @@ export function createAdminHandlers({
             r AS (
               SELECT date_trunc('hour', tested_at) AS hour, count(*)::int AS reports
               FROM usage_reports WHERE tested_at >= date_trunc('hour', now()) - interval '23 hours' GROUP BY 1
+            ),
+            pc AS (
+              SELECT hour, human_clicks, bot_clicks
+              FROM promo_clicks_hourly WHERE hour >= date_trunc('hour', now()) - interval '23 hours'
             )
             SELECT to_char(h.hour AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:00') AS day,
               to_char(h.hour AT TIME ZONE 'Asia/Shanghai', 'HH24:00') AS label,
@@ -173,11 +177,14 @@ export function createAdminHandlers({
               coalesce(p.active_users, 0)::int AS "activeUsers",
               coalesce(p.active_subs, 0)::int AS "activeSubs",
               coalesce(u.new_users, 0)::int AS "newUsers",
-              coalesce(r.reports, 0)::int AS reports
+              coalesce(r.reports, 0)::int AS reports,
+              coalesce(pc.human_clicks, 0)::int AS "promoHuman",
+              coalesce(pc.bot_clicks, 0)::int AS "promoBot"
             FROM hours h
             LEFT JOIN p ON p.hour = h.hour
             LEFT JOIN u ON u.hour = h.hour
             LEFT JOIN r ON r.hour = h.hour
+            LEFT JOIN pc ON pc.hour = h.hour
             ORDER BY h.hour ASC`),
           db.query(`SELECT coalesce(sum(clash_pulls),0)::int AS clash, coalesce(sum(v2ray_pulls),0)::int AS v2ray,
             coalesce(sum(pulls),0)::int AS total, count(DISTINCT account_id)::int AS "uniqueUsers"
@@ -197,8 +204,14 @@ export function createAdminHandlers({
               GROUP BY subscription_id
             ) p ON p.subscription_id = sub.id
             ORDER BY coalesce(p.pulls, 0) DESC, sub.last_pulled_at DESC LIMIT 6`),
+          db.query(`SELECT
+            count(*) FILTER (WHERE NOT is_bot)::int AS "uniqueHumans",
+            count(*) FILTER (WHERE is_bot)::int AS "uniqueBots"
+            FROM promo_click_uniques WHERE day >= (now() AT TIME ZONE 'Asia/Shanghai')::date - 1`),
           ...commonQueries
         ]);
+        const humanClicks = series.reduce((a, b) => a + (b.promoHuman || 0), 0);
+        const botClicks = series.reduce((a, b) => a + (b.promoBot || 0), 0);
         const payload = {
           range: '24h',
           days: 1,
@@ -212,6 +225,13 @@ export function createAdminHandlers({
             newUsers: series.reduce((a, b) => a + b.newUsers, 0),
             reports: series.reduce((a, b) => a + b.reports, 0)
           },
+          promo: {
+            humanClicks,
+            botClicks,
+            totalClicks: humanClicks + botClicks,
+            uniqueHumans: promoUniqRow?.uniqueHumans ?? 0,
+            uniqueBots: promoUniqRow?.uniqueBots ?? 0
+          },
           topCountries,
           authBreakdown: authRow || { password: 0, oauthOnly: 0, emailOnly: 0 }
         };
@@ -219,7 +239,7 @@ export function createAdminHandlers({
         return send(res, 200, payload);
       }
 
-      const [{ rows: series }, { rows: [fmtRow] }, { rows: topSubscriptions }, { rows: topCountries }, { rows: [authRow] }] = await Promise.all([
+      const [{ rows: series }, { rows: [fmtRow] }, { rows: topSubscriptions }, { rows: [promoUniqRow] }, { rows: topCountries }, { rows: [authRow] }] = await Promise.all([
         db.query(`WITH days AS (
             SELECT generate_series((now() AT TIME ZONE 'Asia/Shanghai')::date - ($1::int - 1), (now() AT TIME ZONE 'Asia/Shanghai')::date, interval '1 day')::date AS day
           ),
@@ -242,6 +262,10 @@ export function createAdminHandlers({
           s AS (
             SELECT (updated_at AT TIME ZONE 'Asia/Shanghai')::date AS day, count(*)::int AS updated_sources
             FROM sources WHERE updated_at >= ((now() AT TIME ZONE 'Asia/Shanghai')::date - ($1::int - 1))::timestamp AT TIME ZONE 'Asia/Shanghai' GROUP BY 1
+          ),
+          pc AS (
+            SELECT day, human_clicks, bot_clicks
+            FROM promo_clicks_daily WHERE day >= (now() AT TIME ZONE 'Asia/Shanghai')::date - ($1::int - 1)
           )
           SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
             to_char(d.day, 'MM-DD') AS label,
@@ -252,12 +276,15 @@ export function createAdminHandlers({
             coalesce(p.active_subs, 0)::int AS "activeSubs",
             coalesce(u.new_users, 0)::int AS "newUsers",
             coalesce(r.reports, 0)::int AS reports,
-            coalesce(s.updated_sources, 0)::int AS "updatedSources"
+            coalesce(s.updated_sources, 0)::int AS "updatedSources",
+            coalesce(pc.human_clicks, 0)::int AS "promoHuman",
+            coalesce(pc.bot_clicks, 0)::int AS "promoBot"
           FROM days d
           LEFT JOIN p ON p.day = d.day
           LEFT JOIN u ON u.day = d.day
           LEFT JOIN r ON r.day = d.day
           LEFT JOIN s ON s.day = d.day
+          LEFT JOIN pc ON pc.day = d.day
           ORDER BY d.day ASC`, [days]),
         db.query(`SELECT coalesce(sum(clash_pulls),0)::int AS clash, coalesce(sum(v2ray_pulls),0)::int AS v2ray,
           coalesce(sum(pulls),0)::int AS total, count(DISTINCT account_id)::int AS "uniqueUsers"
@@ -277,8 +304,14 @@ export function createAdminHandlers({
             GROUP BY subscription_id
           ) p ON p.subscription_id = sub.id
           ORDER BY coalesce(p.pulls, 0) DESC, sub.last_pulled_at DESC LIMIT 6`, [days]),
+        db.query(`SELECT
+          count(*) FILTER (WHERE NOT is_bot)::int AS "uniqueHumans",
+          count(*) FILTER (WHERE is_bot)::int AS "uniqueBots"
+          FROM promo_click_uniques WHERE day >= (now() AT TIME ZONE 'Asia/Shanghai')::date - ($1::int - 1)`, [days]),
         ...commonQueries
       ]);
+      const humanClicks = series.reduce((a, b) => a + (b.promoHuman || 0), 0);
+      const botClicks = series.reduce((a, b) => a + (b.promoBot || 0), 0);
       const payload = {
         range,
         days,
@@ -291,6 +324,13 @@ export function createAdminHandlers({
           uniquePullUsers: fmtRow?.uniqueUsers ?? 0,
           newUsers: series.reduce((a, b) => a + b.newUsers, 0),
           reports: series.reduce((a, b) => a + b.reports, 0)
+        },
+        promo: {
+          humanClicks,
+          botClicks,
+          totalClicks: humanClicks + botClicks,
+          uniqueHumans: promoUniqRow?.uniqueHumans ?? 0,
+          uniqueBots: promoUniqRow?.uniqueBots ?? 0
         },
         topCountries,
         authBreakdown: authRow || { password: 0, oauthOnly: 0, emailOnly: 0 }

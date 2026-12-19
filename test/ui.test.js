@@ -15,7 +15,7 @@ function loadBrowserModule(relPath, globalKey) {
 }
 
 const { computePagination } = loadBrowserModule('../ui/pagination.js', 'mciiPagination');
-const { resolveVerifiedExit, countryLabel } = loadBrowserModule('../ui/flags.js', 'mciiFlags');
+const { resolveVerifiedExit, countryLabel, FLAG_SHAPES } = loadBrowserModule('../ui/flags.js', 'mciiFlags');
 
 test('pagination computes reference 7/575 layout and jump targets', () => {
   const model = computePagination(7, 575);
@@ -66,4 +66,22 @@ test('exit country requires verification evidence and never infers from unverifi
   assert.deepEqual(egress, { code: 'SG', name: '新加坡', verifiedAt: '2026-12-18T00:00:00Z', method: 'desktop-egress' });
   assert.equal(resolveVerifiedExit({ country: 'XX', method: 'desktop-egress' }), null);
   assert.equal(countryLabel('SG'), '新加坡');
+  assert.equal(countryLabel('DK'), '丹麦');
+  assert.equal(countryLabel('AT'), '奥地利');
+  assert.equal(countryLabel('LT'), '立陶宛');
+  assert.equal(countryLabel('MO'), '中国澳门');
+  assert.equal(countryLabel('XK'), '科索沃');
+  assert.notEqual(countryLabel('FO'), 'FO');
+  const liveCodes = [
+    'US','JP','HK','SG','DE','TW','NL','IT','GB','KR','CA','FR','SE','ES','IN','PL','RU','CH','TH','FI','AU','VN',
+    'AT','LT','ID','RO','EE','AE','CZ','BG','ZA','BR','LV','MY','IE','MX','TR','IL','AL','BE','NO','NG','CN','GR',
+    'KZ','LU','DK','BA','CY','LK','PH','RS','BY','HR','IS','HU','PT','EC','GE','UA','CL','KH','NZ','CM','DO','LY',
+    'IR','CO','MD','AM','VE','AR','PE','BD','EG','MO','SK','SA','SI','KG','MK','MM','OM','PK','AZ','GH','IQ','TM',
+    'NP','PY','SC','BN','CD','GL','KE','MA','PS','QA','SY','TJ','TL','UZ','BH','BO','BW','CR','DZ','GQ','GT','HN',
+    'IM','JM','JO','LA','LI','ME','MN','MW','NE','PA','PR','XK','YE'
+  ];
+  for (const code of liveCodes) {
+    assert.ok(FLAG_SHAPES[code], `missing SVG flag for ${code}`);
+    assert.notEqual(countryLabel(code), code, `missing Chinese label for ${code}`);
+  }
 });

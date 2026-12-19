@@ -1287,9 +1287,15 @@ function applyBootData(boot) {
   }
 }
 
+function hideBootSplash() {
+  const el = $('boot-splash');
+  if (el) el.hidden = true;
+}
+
 async function setUser(user) {
   cleanupTourDemo(true);
   resetLogoutConfirm?.();
+  hideBootSplash();
   state.user = user;
   resetWorkspace();
   $('login').hidden = Boolean(user);
@@ -4708,7 +4714,13 @@ async function triggerSubscriptionRefresh(sub) {
   }
   if (!api.isWeb && state.activeSubscriptionId === sub.id && state.proxy.running) {
     const yaml = await api.subscriptionYaml(sub.id);
-    await api.proxyStart({ yaml, outboundMode: state.settings.outboundMode || 'rule', mixedPort: state.settings.mixedPort || 17890 });
+    await api.proxyStart({
+      yaml,
+      outboundMode: state.settings.outboundMode || 'rule',
+      mixedPort: state.settings.mixedPort || 17890,
+      systemProxy: Boolean(state.proxy.systemProxy),
+      tun: Boolean(state.proxy.tunEnabled)
+    });
     await refreshProxyStatus();
   }
   const parts = [];
@@ -8206,12 +8218,13 @@ async function authorizeInBrowser(provider,link) {
   $(section+'-wait').hidden=false;
   status.textContent='正在打开浏览器…';
   try {
-    const {code,poll,expiresIn}=await api.oauthStart(provider,link);
+    const {poll,expiresIn}=await api.oauthStart(provider,link);
     if (authorization!==attempt) return;
-    status.textContent='在浏览器输入验证码 '+code+' 完成授权。';
+    const providerLabel = provider === 'github' ? 'GitHub' : 'LINUX DO';
+    status.textContent=`已在浏览器打开 ${providerLabel} 登录页，授权完成后将自动返回…`;
     const deadline=Date.now()+expiresIn*1000;
     while (authorization===attempt && Date.now()<deadline) {
-      await new Promise(resolve=>setTimeout(resolve,2000));
+      await new Promise(resolve=>setTimeout(resolve,1500));
       if (authorization!==attempt) return;
       cancel.disabled=true;
       const result=await api.oauthPoll(poll);
@@ -9047,22 +9060,31 @@ function cancelStartupRetry() {
 }
 async function bootstrapSession() {
   const delays = [1500, 3000, 5000];
+  const splashText = $('boot-splash-text');
   for (let attempt = 0; attempt <= delays.length; attempt++) {
-    if (startupRetryStopped || state.user) return;
+    if (startupRetryStopped || state.user) { hideBootSplash(); return; }
     try {
       const user = await api.me();
-      if (startupRetryStopped || state.user) return;
+      if (startupRetryStopped || state.user) { hideBootSplash(); return; }
       if (user) {
         $('login-error').textContent = '';
         await setUser(user);
+      } else {
+        hideBootSplash();
+        $('login').hidden = false;
       }
       return;
     } catch (error) {
-      if (startupRetryStopped || state.user) return;
+      if (startupRetryStopped || state.user) { hideBootSplash(); return; }
       const msg = errorMessage(error, '无法连接服务端，请检查服务是否启动');
       $('login-error').textContent = msg;
       const transient = /无法连接|超时|Failed to fetch|NetworkError/i.test(msg);
-      if (!transient || attempt === delays.length) return;
+      if (!transient || attempt === delays.length) {
+        hideBootSplash();
+        $('login').hidden = false;
+        return;
+      }
+      if (splashText) splashText.textContent = '正在重新连接服务端…';
       await new Promise(resolve => {
         startupRetryTimer = setTimeout(() => { startupRetryTimer = null; resolve(); }, delays[attempt]);
       });

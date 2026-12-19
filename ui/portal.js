@@ -265,7 +265,16 @@
         } catch {}
       }
       if (promoEl && promoLabelEl && safePromoUrl) {
-        promoEl.href = safePromoUrl;
+        promoEl.href = '/go/promo';
+        promoEl.setAttribute('rel', 'noopener noreferrer nofollow');
+        if (!promoEl.dataset.promoBound) {
+          promoEl.dataset.promoBound = '1';
+          const markHuman = ev => {
+            if (ev.isTrusted && !navigator.webdriver) promoEl.href = '/go/promo?h=1';
+          };
+          promoEl.addEventListener('pointerdown', markHuman);
+          promoEl.addEventListener('keydown', markHuman);
+        }
         promoLabelEl.textContent = promo.label;
         const tip = promo.sublabel || promo.label;
         promoEl.title = tip;

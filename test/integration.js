@@ -45,12 +45,9 @@ test('browser OAuth pairs with one app, links existing accounts and keeps admin 
     return started.json();
   };
   async function approve(draft) {
-    const page=await fetch(draft.url);
-    assert.match(await page.text(),/6 位验证码/);
-    const wrong=draft.code==='000000' ? '111111' : '000000';
-    assert.equal((await fetch(draft.url,{method:'POST',body:new URLSearchParams({code:wrong})})).status,400);
-    const paired=await fetch(draft.url,{method:'POST',body:new URLSearchParams({code:draft.code}),redirect:'manual'});
-    assert.equal(paired.status,303);
+    const paired=await fetch(draft.url,{redirect:'manual'});
+    assert.equal(paired.status,302);
+    assert.equal((await fetch(draft.url,{redirect:'manual'})).status,410);
     const authorization=new URL(paired.headers.get('location'));
     const cookie=paired.headers.get('set-cookie').split(';',1)[0];
     challenge=authorization.searchParams.get('code_challenge');

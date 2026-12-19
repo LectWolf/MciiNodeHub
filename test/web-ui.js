@@ -400,13 +400,43 @@ test('Server Portal serves product overview, live stats, downloads & interactive
   await page.goto(`${app.url}/`, { waitUntil: 'networkidle' });
   await page.locator('#portal-corner-promo').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#portal-corner-promo-label').textContent(), '关联站点');
+  assert.match(await page.locator('#portal-corner-promo').getAttribute('href'), /^\/go\/promo/);
   await capture('portal-corner-promo-dark');
   await page.locator('#theme-toggle').click();
   await page.getByRole('menuitemradio', { name: '浅色' }).click();
   await capture('portal-corner-promo-light');
 
-  // Client release upload & Cloudflare R2 pane
+  // Verify /go/promo redirects cleanly & separates human vs bot/crawler clicks
+  const humanPromoRes = await fetch(`${app.url}/go/promo?h=1`, {
+    redirect: 'manual',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+      'Accept-Language': 'zh-CN,zh;q=0.9'
+    }
+  });
+  assert.equal(humanPromoRes.status, 302);
+  assert.equal(humanPromoRes.headers.get('location'), 'https://example.com/');
+  const botPromoRes = await fetch(`${app.url}/go/promo`, {
+    redirect: 'manual',
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)' }
+  });
+  assert.equal(botPromoRes.status, 302);
+  const adminToken = await page.evaluate(() => localStorage.getItem('mcii-admin-session'));
+  const promoAnalytics = await (await fetch(`${app.url}/api/admin/analytics?range=24h`, {
+    headers: { Authorization: `Bearer ${adminToken}` }
+  })).json();
+  assert.ok(promoAnalytics.promo?.humanClicks >= 1);
+  assert.ok(promoAnalytics.promo?.botClicks >= 1);
+
+  // Verify promo chart in /admin Overview & capture fresh screenshot
   await page.goto(`${app.url}/admin`, { waitUntil: 'networkidle' });
+  await page.locator('#chart-promo-wrap svg').waitFor({ state: 'visible' });
+  await page.locator('#chart-promo-wrap rect.adm-chart-bar').first().waitFor({ state: 'visible' });
+  assert.match(await page.locator('#chart-promo-summary').textContent(), /真人\s*1\s*次/);
+  assert.match(await page.locator('#chart-promo-summary').textContent(), /爬虫\s*1\s*次/);
+  await capture('admin-overview-dark');
+
+  // Client release upload & Cloudflare R2 pane
   await page.locator('[data-admin-tab="settings"]').click();
   await page.locator('[data-settings-cat="release"]').click();
   await page.locator('#rel-mode-seg [data-dist-mode="cloudflare"]').click();

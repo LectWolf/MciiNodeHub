@@ -2217,6 +2217,47 @@ button.danger-soft:hover:not(:disabled) {
 }
 .update-release-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
 .update-release-head strong { font-size:13.5px; color:var(--ink); }
+/* Startup Boot Splash (zero-flash session restore) */
+.boot-splash {
+  min-height: calc(100vh - var(--titlebar-h, 38px));
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg);
+}
+.boot-splash[hidden] { display: none !important; }
+.boot-splash-card {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  animation: fadeInUp 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.boot-splash-ring {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14);
+}
+.boot-splash-ring::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 999px;
+  border: 2.5px solid transparent;
+  border-top-color: var(--action);
+  border-right-color: color-mix(in srgb, var(--action) 45%, transparent);
+  animation: bootSpin 0.9s linear infinite;
+}
+.boot-splash-logo { display: block; border-radius: 8px; }
+.boot-splash-title { font-size: 16px; font-weight: 700; color: var(--ink); letter-spacing: 0.01em; }
+.boot-splash-text { font-size: 12.5px; color: var(--muted); }
+@keyframes bootSpin { to { transform: rotate(360deg); } }
+
 .update-release-notes {
   max-height:190px; overflow-y:auto; padding:10px 12px; border-radius:8px;
   background:var(--surface); border:1px solid var(--line);
