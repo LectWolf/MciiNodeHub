@@ -333,7 +333,8 @@ function showAppearance(theme) {
   document.documentElement.dataset.theme = key;
   const [iconName, label] = themes[key];
   if (icons) $('theme-icon').replaceChildren(icons.createIcon(iconName));
-  appearance.title = label;
+  appearance.dataset.tip = label;
+  appearance.removeAttribute('title');
   $('account-theme-text').textContent = '切换外观';
   appearance.dataset.tip = `外观模式：${label}`;
   for (const choice of themeMenu.querySelectorAll('[data-theme-choice]')) {
@@ -365,15 +366,232 @@ document.addEventListener('pointerdown', event => {
   if (!$('theme-control').contains(event.target)) toggleThemeMenu(false);
   const prefsWrap = $('proxy-prefs-wrap');
   if (prefsWrap && !prefsWrap.contains(event.target)) toggleProxyPrefsMenu(false);
+  const subSwitcher = $('proxy-sub-switcher');
+  if (subSwitcher && !subSwitcher.contains(event.target)) {
+    const m = subSwitcher.querySelector('.proxy-sub-menu');
+    const t = subSwitcher.querySelector('.proxy-sub-trigger');
+    if (m) m.hidden = true;
+    if (t) t.setAttribute('aria-expanded', 'false');
+  }
 });
+
+let cachedClientReleaseInfo = null;
+async function openWebClientDownloadModal() {
+  const body = element('div', null, 'web-dl-modal-body');
+  const loading = element('p', '正在获取最新客户端版本信息…', 'muted');
+  body.append(loading);
+  const donePromise = openModal({
+    title: '下载桌面客户端',
+    bodyNodes: [body],
+    buttons: [{ label: '关闭', cls: 'quiet', value: true }]
+  });
+  try {
+    const info = cachedClientReleaseInfo || await api.clientRelease();
+    if (info?.version) cachedClientReleaseInfo = info;
+    body.replaceChildren();
+    const head = element('div', null, 'web-dl-head');
+    head.append(
+      element('strong', `MCII 节点共享桌面版 v${info?.version || '1.0.5'}`),
+      element('span', 'Windows x64', 'status-pill is-ok')
+    );
+    const perks = element('div', null, 'web-dl-perks');
+    for (const txt of ['查看节点机房类型与出口质量评估', '本机并发 Mihomo 实测与回报', '发布与管理节点来源，解锁无限订阅数量', '一键系统代理 / TUN 虚拟网卡']) {
+      const item = element('div', null, 'web-dl-perk');
+      item.append(icons.createIcon('check'), element('span', txt));
+      perks.append(item);
+    }
+    const channels = element('div', null, 'web-download-channels');
+    const sources = Array.isArray(info?.sources) && info.sources.length
+      ? info.sources
+      : [{ id: 'site', name: '本站服务端', url: '/downloads/mcii-desktop-windows-x64.exe', kind: 'server' }];
+    sources.forEach((src, idx) => {
+      const a = document.createElement('a');
+      a.className = idx === 0 ? 'primary web-dl-link' : 'quiet web-dl-link';
+      a.href = src.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.append(icons.createIcon('download'), element('span', `${idx === 0 ? '推荐下载 · ' : ''}${src.name || src.domain || '直链'}`));
+      channels.append(a);
+    });
+    const meta = element('div', null, 'web-dl-meta');
+    if (info?.sha256) {
+      const shaRow = element('div', null, 'web-dl-sha-row');
+      shaRow.append(element('span', `SHA-256: ${String(info.sha256).slice(0, 16)}…`, 'muted'));
+      const cpBtn = button('复制校验值', async () => {
+        await api.copy(info.sha256);
+        message('SHA-256 已复制');
+      }, 'link compact-btn');
+      shaRow.append(cpBtn);
+      meta.append(shaRow);
+    }
+    if (info?.githubRepo) {
+      const ghLink = document.createElement('a');
+      ghLink.className = 'link web-dl-gh-link';
+      ghLink.href = `https://github.com/${info.githubRepo}/releases/latest`;
+      ghLink.target = '_blank';
+      ghLink.rel = 'noopener noreferrer';
+      ghLink.textContent = '查看 GitHub Releases 全部安装包';
+      meta.append(ghLink);
+    }
+    body.append(head, perks, channels, meta);
+  } catch (err) {
+    body.replaceChildren(element('p', errorMessage(err, '暂时无法获取版本信息，请直接访问下载入口。'), 'muted'));
+    const a = document.createElement('a');
+    a.className = 'primary web-dl-link';
+    a.href = '/downloads/mcii-desktop-windows-x64.exe';
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.append(icons.createIcon('download'), element('span', '直接下载 Windows 客户端'));
+    body.append(a);
+  }
+  return donePromise;
+}
+
+function maybeShowWebClientNotice() {
+  if (!api.isWeb) return;
+  try {
+    if (localStorage.getItem('mcii:webClientNoticeDone') === '1') return;
+  } catch {}
+  const wrap = element('div', null, 'web-notice-wrap');
+  wrap.append(element('p', '欢迎使用 MCII 节点共享网页版。你已可直接登录、浏览公开节点、预览策略组与规则，并管理最多 3 条订阅。', 'muted'));
+  const grid = element('div', null, 'web-notice-grid');
+  const webCard = element('div', null, 'web-notice-card');
+  webCard.append(element('strong', '网页版支持'));
+  webCard.append(element('small', '账号 / OAuth 登录、节点浏览与用户均值、策略组与规则预览、导出最多 3 条订阅', 'muted'));
+  const deskCard = element('div', null, 'web-notice-card is-highlight');
+  deskCard.append(element('strong', '桌面客户端解锁'));
+  deskCard.append(element('small', '机房类型与出口质量评估、本机并发测速、发布节点来源、无限订阅数量', 'muted'));
+  grid.append(webCard, deskCard);
+  wrap.append(grid);
+  void openModal({
+    title: '建议使用桌面客户端',
+    bodyNodes: [wrap],
+    buttons: [
+      { label: '继续使用网页版', cls: 'quiet', value: 'continue' },
+      { label: '下载桌面客户端', cls: 'primary', value: 'download' }
+    ]
+  }).then(choice => {
+    try { localStorage.setItem('mcii:webClientNoticeDone', '1'); } catch {}
+    if (choice === 'download') void openWebClientDownloadModal();
+  });
+}
+
+function renderWebQualityGate() {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'web-quality-gate';
+  btn.dataset.tip = '节点机房类型与出口质量评估需下载桌面客户端查看';
+  btn.setAttribute('aria-label', '下载桌面客户端查看机房与出口质量');
+  btn.append(icons.createIcon('lock'), element('span', '机房与质量 · 客户端'));
+  btn.onclick = ev => {
+    ev.stopPropagation();
+    void openWebClientDownloadModal();
+  };
+  return btn;
+}
+
+function updateWebSubQuotaUi() {
+  const show = Boolean(api.isWeb && state.user);
+  const count = state.subscriptions.filter(s => !s.isTourDemo).length;
+  const label = `网页版订阅：${count} / 3`;
+  for (const id of ['web-sub-quota-badge', 'subscriptions-web-quota-badge']) {
+    const el = $(id);
+    if (!el) continue;
+    el.hidden = !show;
+    if (show) {
+      el.textContent = label;
+      el.className = `status-pill web-sub-quota-badge${count >= 3 ? ' is-warn' : ''}`;
+    }
+  }
+}
+
+function openWebSubLimitModal() {
+  const box = element('div', null, 'web-notice-wrap');
+  box.append(element('p', '网页版最多支持新建 3 条订阅。你仍可编辑、导出、刷新或删除现有订阅；如需创建更多订阅，请下载桌面客户端。', 'muted'));
+  void openModal({
+    title: '网页版订阅数量已达上限',
+    bodyNodes: [box],
+    buttons: [
+      { label: '知道了', cls: 'quiet', value: 'ok' },
+      { label: '下载桌面客户端', cls: 'primary', value: 'download' }
+    ]
+  }).then(choice => {
+    if (choice === 'download') void openWebClientDownloadModal();
+  });
+}
+
+function setMobileDrawerOpen(open) {
+  const sidebar = $('main-sidebar');
+  const backdrop = $('mobile-drawer-backdrop');
+  const toggleBtn = $('mobile-nav-toggle');
+  if (!sidebar || !backdrop) return;
+  const next = Boolean(open);
+  sidebar.classList.toggle('is-open', next);
+  backdrop.hidden = !next;
+  if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(next));
+}
+
+function syncMobileBottomNav(tab) {
+  const bar = $('mobile-bottom-bar');
+  if (!bar) return;
+  const activeKey = tab === 'details' ? 'discover' : tab;
+  for (const btn of bar.querySelectorAll('[data-mobile-tab]')) {
+    btn.classList.toggle('active', btn.dataset.mobileTab === activeKey);
+  }
+}
+
+const mobileNavToggle = $('mobile-nav-toggle');
+if (mobileNavToggle) {
+  mobileNavToggle.onclick = () => {
+    hideTooltip();
+    setMobileDrawerOpen(!$('main-sidebar')?.classList.contains('is-open'));
+  };
+}
+const mobileBackdrop = $('mobile-drawer-backdrop');
+if (mobileBackdrop) {
+  mobileBackdrop.onclick = () => setMobileDrawerOpen(false);
+}
+const mobileBottomBar = $('mobile-bottom-bar');
+if (mobileBottomBar) {
+  for (const btn of mobileBottomBar.querySelectorAll('[data-mobile-tab]')) {
+    btn.onclick = () => {
+      setMobileDrawerOpen(false);
+      void navigateTo(() => showTab(btn.dataset.mobileTab, { restoreDiscover: btn.dataset.mobileTab === 'discover' }));
+    };
+  }
+  const moreBtn = mobileBottomBar.querySelector('[data-mobile-action="more"]');
+  if (moreBtn) {
+    moreBtn.onclick = () => setMobileDrawerOpen(!$('main-sidebar')?.classList.contains('is-open'));
+  }
+}
 
 if (api.isWeb) {
   document.body.classList.add('web');
   document.querySelector('.window-controls').hidden = true;
-  document.querySelector('[data-tab=publish]').hidden = true;
+  document.querySelector('[data-tab=proxy]').hidden = true;
+  const navLabels = [...document.querySelectorAll('#main-sidebar .nav-group-label')];
+  const proxyGroupLabel = navLabels.find(el => el.textContent.trim() === '本地代理');
+  if (proxyGroupLabel) proxyGroupLabel.textContent = '策略预览';
+  $('open-publish-modal').hidden = true;
+  const webPubGate = $('web-publish-gate');
+  if (webPubGate) webPubGate.hidden = false;
+  const webPubDlBtn = $('web-publish-download-btn');
+  if (webPubDlBtn) webPubDlBtn.onclick = () => void openWebClientDownloadModal();
+  const webDlBtn = $('web-download-btn');
+  if (webDlBtn) {
+    webDlBtn.hidden = false;
+    webDlBtn.onclick = () => void openWebClientDownloadModal();
+  }
+  $('engine-status-row').hidden = true;
   $('open-engine-modal').hidden = true;
+  $('test-composition').hidden = true;
+  $('start-proxy-from-compose').hidden = true;
   $('web-test-hint').hidden = false;
+  $('web-test-hint').textContent = '节点测速与机房质量请在桌面端查看';
   $('test-composition').textContent = '请在桌面端测速';
+  const mobileBar = $('mobile-bottom-bar');
+  if (mobileBar) mobileBar.hidden = false;
+  if (mobileNavToggle) mobileNavToggle.hidden = false;
 } else {
   api.onWindowState(showWindowState);
   api.onCloseRequested(()=>void requestWindowClose().catch(showChromeError));
@@ -1300,7 +1518,22 @@ async function setUser(user) {
   resetWorkspace();
   $('login').hidden = Boolean(user);
   $('shell').hidden = !user;
-  if (!user) { setAuthMode(false); return; }
+  setMobileDrawerOpen(false);
+  if (!user) {
+    document.body.classList.remove('has-session');
+    const sAdm = $('sidebar-admin-link');
+    const aAdm = $('account-admin-link');
+    if (sAdm) sAdm.hidden = true;
+    if (aAdm) aAdm.hidden = true;
+    setAuthMode(false);
+    return;
+  }
+  document.body.classList.add('has-session');
+  const showAdminEntry = Boolean(api.isWeb && user.is_admin);
+  const sAdm = $('sidebar-admin-link');
+  const aAdm = $('account-admin-link');
+  if (sAdm) sAdm.hidden = !showAdminEntry;
+  if (aAdm) aAdm.hidden = !showAdminEntry;
   loadUserTestCache(user.id);
   if (typeof api.origin === 'function') {
     apiOrigin = String(await api.origin().catch(() => '') || '').replace(/\/+$/, '');
@@ -1353,8 +1586,9 @@ async function setUser(user) {
       }).catch(() => {});
     }
   }
+  updateWebSubQuotaUi();
   try {
-    if (!localStorage.getItem('mcii:tourDone:' + user.id)) {
+    if (!api.isWeb && !localStorage.getItem('mcii:tourDone:' + user.id)) {
       startTour({ manual: false });
     }
   } catch {}
@@ -1387,6 +1621,8 @@ async function showTab(next, { restoreDiscover = false, fromTour = false } = {})
   }
 
   state.tab = next;
+  setMobileDrawerOpen(false);
+  syncMobileBottomNav(next);
   for (const view of document.querySelectorAll('.view')) view.hidden = view.id !== next;
   for (const item of document.querySelectorAll('[data-tab]')) {
     const active = item.dataset.tab === (next === 'details' ? 'discover' : next);
@@ -2316,6 +2552,10 @@ function drawDetailsHeader() {
 
 function addPickedNodesToCompose(source, nodeIds) {
   if (!nodeIds.length) return;
+  if (!state.compose.sources.has(source.id) && state.compose.sources.size >= 30) {
+    message('单条订阅最多组合 30 个来源，请先精简工作台来源', true);
+    return;
+  }
   const idSet = new Set(nodeIds);
   const byId = new Map(state.detail?.snapshot.nodes.map(s => [s.id, s]) || []);
   const selectedEntries = source.nodes
@@ -2357,13 +2597,17 @@ function openNodeDetailModal(node, sample, local, snapshot) {
     ['提供者自测', sample?.provider ? latencyLabel(sample.provider) : '未测'],
     ...(sample?.providerRetest ? [['提供者复测', latencyLabel(sample.providerRetest)]] : []),
     ['用户均值', sample?.usage ? `${sample.usage.delay === null ? '无延迟记录' : sample.usage.delay + ' ms'} · ${sample.usage.passed} / ${sample.usage.total} 可用` : '暂无'],
-    ['我的测速', latencyLabel(local)]
+    ...(!api.isWeb ? [['我的测速', latencyLabel(local)]] : [])
   ];
   const dl = document.createElement('dl');
   dl.className = 'kv-grid';
   for (const [k, v] of rows) dl.append(element('dt', k), element('dd', v));
   const qualityCell=element('dd');
-  qualityCell.append(renderQualityBadges(nodeIpQuality(local,sample?.exitRegion)));
+  if (api.isWeb) {
+    qualityCell.append(renderWebQualityGate());
+  } else {
+    qualityCell.append(renderQualityBadges(nodeIpQuality(local,sample?.exitRegion)));
+  }
   dl.append(element('dt','出口质量'),qualityCell);
   void openModal({
     title: '节点详情',
@@ -2444,14 +2688,17 @@ function drawDetailsNodes() {
       element('span', uSub, 'node-metric-sub')
     );
 
-    const mBox = element('div', null, 'node-metric');
-    mBox.append(
-      element('span', '我的测速', 'node-metric-label'),
-      element('span', testing ? '测速中…' : latencyLabel(local), `node-metric-value ${testing ? 'state-testing' : latencyStateClass(local)}`),
-      element('span', testing ? '进行中' : (local ? '本机实测' : '未测试'), 'node-metric-sub')
-    );
-
-    metrics.append(pBox, uBox, mBox);
+    if (api.isWeb) {
+      metrics.append(pBox, uBox);
+    } else {
+      const mBox = element('div', null, 'node-metric');
+      mBox.append(
+        element('span', '我的测速', 'node-metric-label'),
+        element('span', testing ? '测速中…' : latencyLabel(local), `node-metric-value ${testing ? 'state-testing' : latencyStateClass(local)}`),
+        element('span', testing ? '进行中' : (local ? '本机实测' : '未测试'), 'node-metric-sub')
+      );
+      metrics.append(pBox, uBox, mBox);
+    }
 
     const testBtn = document.createElement('button');
     testBtn.type = 'button';
@@ -2514,8 +2761,8 @@ function drawDetailsNodes() {
       },
       renderCheckBtn: createCheckBtn,
       metricsNode: metrics,
-      qualityNode: renderQualityBadges(nodeIpQuality(local, sample?.exitRegion)),
-      actions: [testBtn, addBtn, infoBtn]
+      qualityNode: api.isWeb ? renderWebQualityGate() : renderQualityBadges(nodeIpQuality(local, sample?.exitRegion)),
+      actions: api.isWeb ? [addBtn, infoBtn] : [testBtn, addBtn, infoBtn]
     });
     frag.append(card);
   }
@@ -3627,8 +3874,15 @@ $('save-form').onsubmit = event => {
   event.preventDefault();
   void perform(async () => {
     const form = Object.fromEntries(new FormData(event.target));
+    if (api.isWeb && !form.existing && state.subscriptions.filter(s => !s.isTourDemo).length >= 3) {
+      openWebSubLimitModal();
+      return;
+    }
     const sources = composePayloadSources();
     if (!sources.length) throw new Error('请至少保留一个来源中的节点');
+    if (sources.length > 30) throw new Error('单条订阅最多组合 30 个来源，请精简来源数量');
+    const approxNodes = [...state.compose.sources.values()].reduce((sum, s) => sum + (s.follow ? Number(s.nodeCount || s.total || 0) : (s.selectedEntries?.length || 0)), 0);
+    if (approxNodes > 2000) throw new Error(`单条订阅最多导出 2000 个节点（当前约 ${approxNodes} 个），请精简节点以避免客户端卡顿`);
     const profileId = Number($('save-profile').value || 0);
     const result = await api.save(form.existing || null, {
       title: form.title,
@@ -4342,7 +4596,9 @@ async function mine() {
   state.tabFetchedAt.publish = Date.now();
   target.replaceChildren();
   if (!items.length) {
-    showEmpty(target, '你还没有发布过来源。点击右上角「发布新来源」即可开始分享。');
+    showEmpty(target, api.isWeb
+      ? '你还没有发布过来源。如需发布新来源，请下载桌面客户端完成本机实测后上传。'
+      : '你还没有发布过来源。点击右上角「发布新来源」即可开始分享。');
     return;
   }
   for (const item of items) {
@@ -4431,13 +4687,17 @@ async function mine() {
     if (shareCnt > 0) shareBtn.append(element('span', String(shareCnt), 'share-btn-count'));
     shareBtn.onclick = () => void openSourceSharesModal(item);
 
-    actions.append(
-      toggleBtn,
-      shareBtn,
-      actionIcon('eye', '查看节点', () => openDetails(item)),
-      actionIcon('edit', '编辑', async () => openPublishModal(item)),
-      delBtn
-    );
+    if (api.isWeb) {
+      actions.append(actionIcon('eye', '查看节点', () => openDetails(item)));
+    } else {
+      actions.append(
+        toggleBtn,
+        shareBtn,
+        actionIcon('eye', '查看节点', () => openDetails(item)),
+        actionIcon('edit', '编辑', async () => openPublishModal(item)),
+        delBtn
+      );
+    }
     foot.append(actions);
     card.append(head, badges);
     if (qRow) card.append(qRow);
@@ -4910,6 +5170,7 @@ async function subscriptions() {
   state.subscriptions = (await api.subscriptions()).items;
   state.tabFetchedAt.subscriptions = Date.now();
   renderSubscriptionsCards();
+  updateWebSubQuotaUi();
 }
 
 function renderSubscriptionDetailHeader(sub, data) {
@@ -6626,6 +6887,7 @@ async function openSettingsModal(initialTab = 'proxy') {
   const updateNavBtn = document.querySelector('#settings-nav [data-settings-tab="update"]');
   if (updateNavBtn) updateNavBtn.hidden = api.isWeb;
   $('settings-close-block').hidden = api.isWeb;
+  if ($('settings-cache-block')) $('settings-cache-block').hidden = api.isWeb;
   $('settings-save-btn').hidden = api.isWeb;
 
   $('settings-concurrency').value = String(state.settings.testConcurrency || 32);
@@ -7287,7 +7549,7 @@ async function resolveOfflinePreviewContext() {
       }))
       .filter(s => s.nodes.length);
     indexProxyNodeMetaFromSources(sources);
-    return { mode: 'offline-sub', title: sub.title, yaml, sources };
+    return { mode: 'offline-sub', subscriptionId: sub.id, title: sub.title, yaml, sources };
   }
 
   const exportSources = composeExportablePayloadSources();
@@ -7311,14 +7573,8 @@ async function resolveOfflinePreviewContext() {
 
 async function refreshProxyGroups() {
   const list = $('proxy-groups-list');
-  if (api.isWeb) {
-    state.proxyGroups = null;
-    state.proxyGroupsMode = 'none';
-    renderProxyGroups();
-    return;
-  }
   try {
-    if (state.proxy.running) {
+    if (!api.isWeb && state.proxy.running) {
       const snap = await api.proxyProxies();
       state.proxyGroups = snap;
       state.proxyGroupsMode = 'live';
@@ -7350,7 +7606,7 @@ async function refreshProxyGroups() {
           nodes: s.nodes.map(n => ({ id: n.id, name: n.name }))
         }))
       };
-      const snap = await api.proxyPreviewGroups(ctx.yaml);
+      const snap = await api.proxyPreviewGroups(ctx.yaml, ctx.subscriptionId || null);
       for (const grp of snap.groups || []) {
         const saved = state.offlineGroupSelections?.[grp.name];
         if (grp.kind === 'Selector' && saved && grp.all.includes(saved)) {
@@ -7358,9 +7614,9 @@ async function refreshProxyGroups() {
         }
       }
       state.proxyGroups = snap;
-      state.proxyGroupsMode = ctx.mode;
+      state.proxyGroupsMode = api.isWeb ? 'web-preview' : ctx.mode;
       state.proxyGroupsTitle = ctx.title;
-      syncAutoGroupSelections();
+      if (!api.isWeb) syncAutoGroupSelections();
     }
     renderProxyGroups();
   } catch (error) {
@@ -7754,11 +8010,58 @@ function getSortedFilteredCandidates(candidates, grp, delays) {
   return items;
 }
 
+function renderProxySubSwitcher() {
+  const wrap = $('proxy-sub-switcher');
+  if (!wrap) return;
+  wrap.replaceChildren();
+  const subs = state.subscriptions.filter(s => !s.isTourDemo);
+  if (!api.isWeb || subs.length < 2) {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+  const active = subs.find(s => s.id === state.activeSubscriptionId) || subs[0];
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'custom-select-trigger proxy-sub-trigger';
+  trigger.setAttribute('aria-haspopup', 'listbox');
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.append(element('span', active?.title || '切换订阅', 'custom-select-label'), icons.createIcon('chevronDown', 'custom-select-caret'));
+  const menu = element('div', null, 'custom-select-menu proxy-sub-menu');
+  menu.setAttribute('role', 'listbox');
+  menu.hidden = true;
+  for (const sub of subs) {
+    const opt = document.createElement('button');
+    opt.type = 'button';
+    opt.className = `custom-select-option${sub.id === active?.id ? ' is-selected' : ''}`;
+    opt.setAttribute('role', 'option');
+    opt.setAttribute('aria-selected', String(sub.id === active?.id));
+    opt.append(element('span', sub.title));
+    opt.onclick = ev => {
+      ev.stopPropagation();
+      menu.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+      state.activeSubscriptionId = sub.id;
+      try { localStorage.setItem('mcii:activeSubId', sub.id); } catch {}
+      void refreshProxyGroups();
+    };
+    menu.append(opt);
+  }
+  trigger.onclick = ev => {
+    ev.stopPropagation();
+    const opening = menu.hidden;
+    menu.hidden = !opening;
+    trigger.setAttribute('aria-expanded', String(opening));
+  };
+  wrap.append(trigger, menu);
+}
+
 function renderProxyGroups() {
   const list = $('proxy-groups-list');
   const tabsBar = $('proxy-group-tabs');
   list.replaceChildren();
   tabsBar.replaceChildren();
+  renderProxySubSwitcher();
 
   const prefs = state.proxyPrefs;
   list.dataset.cardSize = prefs.size || 'medium';
@@ -7774,6 +8077,10 @@ function renderProxyGroups() {
     modePill.hidden = false;
     modePill.className = 'status-pill is-ok';
     modePill.textContent = `代理运行中 · ${state.proxyGroupsTitle || '已应用'}`;
+  } else if (state.proxyGroupsMode === 'web-preview') {
+    modePill.hidden = false;
+    modePill.className = 'status-pill';
+    modePill.textContent = `网页策略预览 · ${state.proxyGroupsTitle}`;
   } else if (state.proxyGroupsMode === 'offline-sub' || state.proxyGroupsMode === 'offline-compose') {
     modePill.hidden = false;
     modePill.className = 'status-pill';
@@ -7823,8 +8130,9 @@ function renderProxyGroups() {
         iconStyle: prefs.iconStyle || 'standard',
         selected: candidate === grp.now,
         selectable,
+        hideDelayAction: api.isWeb,
         onSelect: selectable ? () => perform(() => selectProxyGroupCandidate(grp, candidate)) : null,
-        onTestDelay: () => void testProxySingleNode(candidate, grp.name)
+        onTestDelay: api.isWeb ? null : () => void testProxySingleNode(candidate, grp.name)
       });
       grid.append(tile);
     }
@@ -7883,11 +8191,13 @@ function renderProxyGroups() {
     testBtn.dataset.groupTestBtn = grp.name;
     testBtn.className = `icon-btn${isGroupTesting ? ' is-testing' : ''}`;
     testBtn.disabled = isGroupTesting;
+    testBtn.hidden = api.isWeb;
     testBtn.dataset.tip = isGroupTesting ? '正在测速…' : `测速 ${cleanGroupTitle}`;
     testBtn.setAttribute('aria-label', `测速 ${cleanGroupTitle}`);
     testBtn.append(icons.createIcon(isGroupTesting ? 'spinner' : 'bolt'));
     testBtn.onclick = () => void testProxyGroupNow(grp);
-    pillTools.append(element('span', ui.formatGroupKind(grp.kind), 'proxy-head-kind-text'), testBtn);
+    pillTools.append(element('span', ui.formatGroupKind(grp.kind), 'proxy-head-kind-text'));
+    if (!api.isWeb) pillTools.append(testBtn);
 
     head.append(infoWrap, pillTools);
     panel.append(head, buildCandidateGrid(grp, candidates, groupCountry));
@@ -7945,6 +8255,7 @@ function renderProxyGroups() {
     testBtn.dataset.groupTestBtn = grp.name;
     testBtn.className = `icon-btn${isGroupTesting ? ' is-testing' : ''}`;
     testBtn.disabled = isGroupTesting;
+    testBtn.hidden = api.isWeb;
     testBtn.dataset.tip = isGroupTesting ? '正在测速…' : `测速 ${cleanGroupTitle}`;
     testBtn.setAttribute('aria-label', `测速 ${cleanGroupTitle}`);
     testBtn.append(icons.createIcon(isGroupTesting ? 'spinner' : 'bolt'));
@@ -7959,7 +8270,9 @@ function renderProxyGroups() {
     chevronBtn.setAttribute('aria-label', opened ? '收起节点列表' : '展开节点列表');
     chevronBtn.append(icons.createIcon('chevronDown', 'proxy-chevron'));
 
-    headPill.append(locateBtn, testBtn, chevronBtn);
+    headPill.append(locateBtn);
+    if (!api.isWeb) headPill.append(testBtn);
+    headPill.append(chevronBtn);
     head.append(toggle, kindLabel, headPill);
 
     const collapseWrap = element('div', null, 'proxy-group-collapse');
@@ -8248,7 +8561,12 @@ async function authorizeInBrowser(provider,link) {
   $(section+'-wait').hidden=false;
   status.textContent='正在打开浏览器…';
   try {
-    const {poll,expiresIn}=await api.oauthStart(provider,link);
+    const startRes=await api.oauthStart(provider,link);
+    if (startRes?.redirecting) {
+      status.textContent='正在跳转至第三方授权页…';
+      return;
+    }
+    const {poll,expiresIn}=startRes;
     if (authorization!==attempt) return;
     const providerLabel = provider === 'github' ? 'GitHub' : 'LINUX DO';
     status.textContent=`已在浏览器打开 ${providerLabel} 登录页，授权完成后将自动返回…`;
@@ -8424,7 +8742,7 @@ let tourActive = false;
 let tourIndex = 0;
 let tourSnapshot = null;
 
-const TOUR_STEPS = [
+const DESKTOP_TOUR_STEPS = [
   {
     icon: 'compass',
     title: '欢迎使用 MCII 节点共享',
@@ -8526,6 +8844,95 @@ const TOUR_STEPS = [
   }
 ];
 
+const WEB_TOUR_STEPS = [
+  {
+    icon: 'compass',
+    title: '欢迎使用 MCII 节点共享网页版',
+    lead: '1 分钟了解网页版核心流程：无需安装，即可浏览节点、预览策略组与规则并导出订阅。',
+    points: [
+      '左侧导航（手机端为底部导航与抽屉）包含「节点发现」「策略预览」「订阅与分享」三个分区',
+      '点击顶栏下载图标可随时获取 Windows 桌面客户端，解锁机房质量、本机测速、发布来源与无限订阅',
+      '随时可在账号菜单中点击「使用教程」再次打开本引导'
+    ],
+    example: '推荐路径：发现订阅挑选来源 → 加入组合工作台 → 绑定规则并保存 → 在我的订阅导出使用',
+    actionHint: '按下一步继续，或按 ESC 随时退出教程',
+    target: () => (window.innerWidth <= 768 ? '#mobile-bottom-bar' : '.sidebar nav')
+  },
+  {
+    icon: 'discover',
+    title: '第一步：发现订阅',
+    lead: '浏览社区成员分享并完成实测验证的可用节点来源。',
+    points: [
+      '支持按出口国家多选、提供者筛选以及只看收藏提供者过滤',
+      '每张卡片直接显示提供者自测率、近期用户可用率（百分比）及剩余流量进度条',
+      '点开订阅详情可查看节点提供者延迟与用户均值；机房类型与出口质量需在桌面客户端查看'
+    ],
+    example: '小技巧：先勾选 1–2 个高可用来源，也可以点进详情精细挑选具体节点。',
+    actionHint: '高亮区域为目录筛选栏，支持多国旗筛选与可用度优先排序',
+    tab: 'discover',
+    target: '#discover .filter-bar'
+  },
+  {
+    icon: 'compose',
+    title: '第二步：组合工作台（演示订阅）',
+    lead: '已为你填入一份纯本地演示组合，展示如何拼装第一个测试订阅。',
+    points: [
+      '支持混搭多个来源的节点（单条订阅最多 30 个来源 / 2000 个导出节点）',
+      '网页版最多可新建 3 条订阅，已创建的订阅仍可随时编辑、刷新与导出',
+      '本步骤仅作本地界面展示，不会向服务器上传或保存任何数据'
+    ],
+    example: '演示操作：工作台已加载「教程示例来源（2 节点）」，底部保存栏可一键存为「我的订阅」。',
+    actionHint: '实际使用时填写名称并选择绑定的规则配方，点击「保存订阅」即可生成订阅链接',
+    tab: 'compose',
+    setup: () => injectTourComposeDemo(),
+    target: '#compose-sources-view'
+  },
+  {
+    icon: 'layers',
+    title: '第三步：策略组预览',
+    lead: '查看你的订阅生成的策略组结构、自动国家分组与节点分布。',
+    points: [
+      '有多条订阅时可在右上角切换不同订阅进行预览，并支持搜索分组或节点',
+      '点击右上角三点菜单可调节卡片尺寸、排列列数、视图风格与图标样式',
+      '如需本机并发测速、实时代理与 TUN 虚拟网卡，请下载桌面客户端体验'
+    ],
+    example: '提示：保存订阅或调整规则配置后，刷新此页即可实时看到最新的分组结构。',
+    actionHint: '下方即为策略组只读预览区域',
+    tab: 'proxy-groups',
+    target: '#proxy-groups-list'
+  },
+  {
+    icon: 'rules',
+    title: '第四步：规则配置',
+    lead: '预览官方默认分流规则配方，或创建属于你的个人规则配置。',
+    points: [
+      '官方默认规则开箱即用，自动生成带国旗的国家分组与常用分流策略',
+      '可复制官方配方后自由编辑 DNS、策略组与分流规则，保存订阅时直接绑定'
+    ],
+    example: '建议：初次使用直接绑定「官方默认规则」，有进阶分流需求再复制为私人规则微调。',
+    actionHint: '左侧列表可切换官方默认与个人规则配置',
+    tab: 'rules',
+    target: '#rules-list'
+  },
+  {
+    icon: 'subscriptions',
+    title: '第五步：我的订阅与多方式导出',
+    lead: '创建后的订阅会集中展示在此，并支持多种导出与导入方式。',
+    points: [
+      '这里为你展示了 1 张本地「首个测试订阅（教程演示）」卡片（结束教程即自动消失）',
+      '支持导出 Clash YAML、V2Ray Base64、复制公网订阅链接、二维码扫码及 clash:// 一键导入',
+      '如需发布或管理自己的节点来源（需本机实测后上传），请在桌面客户端操作'
+    ],
+    example: '全部完成！结束本教程后演示数据将自动清理，你可以立即去「发现订阅」开始组合。',
+    actionHint: '点击「完成教程」退出引导并自动清理本次本地演示数据',
+    tab: 'subscriptions',
+    setup: () => injectTourSubscriptionDemo(),
+    target: '#subscriptions-list [data-tour-demo="1"]'
+  }
+];
+
+const TOUR_STEPS = api.isWeb ? WEB_TOUR_STEPS : DESKTOP_TOUR_STEPS;
+
 function ensureTourSnapshot() {
   if (tourSnapshot) return;
   tourSnapshot = {
@@ -8615,20 +9022,22 @@ function cleanupTourDemo(silent = false) {
 
 function positionTourSpotlight(targetSelector) {
   if (!tourActive || tourLayer.hidden) return;
-  const el = targetSelector ? document.querySelector(targetSelector) : null;
+  const resolvedSelector = typeof targetSelector === 'function' ? targetSelector() : targetSelector;
+  const el = resolvedSelector ? document.querySelector(resolvedSelector) : null;
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   let rect = null;
-  if (el && el.offsetParent !== null) {
+  if (el && el.getClientRects().length > 0) {
     el.closest('.is-head-entering')?.classList.remove('is-head-entering');
     el.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
     const raw = el.getBoundingClientRect();
     if (raw.width > 0 && raw.height > 0) {
       const pad = 6;
-      const top = Math.max(38, raw.top - pad);
+      const minTop = el.closest('.titlebar') ? 4 : 48;
+      const top = Math.max(minTop, raw.top - pad);
       const left = Math.max(6, raw.left - pad);
       const right = Math.min(vw - 6, raw.right + pad);
-      const bottom = Math.min(vh - 6, raw.bottom + pad);
+      const bottom = Math.min(vh - 6, Math.max(top + 28, raw.bottom + pad));
       rect = {
         top: Math.round(top),
         left: Math.round(left),
@@ -9091,6 +9500,54 @@ function cancelStartupRetry() {
 async function bootstrapSession() {
   const delays = [1500, 3000, 5000];
   const splashText = $('boot-splash-text');
+  if (api.isWeb) {
+    const sp = new URLSearchParams(location.search);
+    const oauthErr = sp.get('oauth_error');
+    const oauthDone = sp.get('oauth_done');
+    let pending = null;
+    try {
+      const rawPending = sessionStorage.getItem('mcii-web-oauth-pending');
+      if (rawPending) {
+        pending = JSON.parse(rawPending);
+        sessionStorage.removeItem('mcii-web-oauth-pending');
+      }
+    } catch {}
+    if (oauthErr || oauthDone) {
+      try { history.replaceState(null, '', '/app'); } catch {}
+    }
+    if (oauthErr) {
+      hideBootSplash();
+      $('login').hidden = false;
+      $('login-error').textContent = oauthErr;
+      maybeShowWebClientNotice();
+      return;
+    }
+    if (pending?.poll && (!pending.expiresAt || pending.expiresAt > Date.now())) {
+      if (splashText) splashText.textContent = '正在完成第三方授权…';
+      try {
+        const result = await api.oauthPoll(pending.poll);
+        if (pending.link) {
+          const refreshed = await api.me().catch(() => null);
+          if (refreshed) {
+            await setUser(refreshed);
+            message('第三方账号已绑定');
+            return;
+          }
+        } else if (result?.user) {
+          await setUser(result.user);
+          maybePromptOAuthSetup(result.user);
+          maybeShowWebClientNotice();
+          return;
+        }
+      } catch (err) {
+        hideBootSplash();
+        $('login').hidden = false;
+        $('login-error').textContent = errorMessage(err, '第三方授权失败，请重试');
+        maybeShowWebClientNotice();
+        return;
+      }
+    }
+  }
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     if (startupRetryStopped || state.user) { hideBootSplash(); return; }
     try {
@@ -9103,6 +9560,7 @@ async function bootstrapSession() {
         hideBootSplash();
         $('login').hidden = false;
       }
+      if (api.isWeb) maybeShowWebClientNotice();
       return;
     } catch (error) {
       if (startupRetryStopped || state.user) { hideBootSplash(); return; }
@@ -9112,6 +9570,7 @@ async function bootstrapSession() {
       if (!transient || attempt === delays.length) {
         hideBootSplash();
         $('login').hidden = false;
+        if (api.isWeb) maybeShowWebClientNotice();
         return;
       }
       if (splashText) splashText.textContent = '正在重新连接服务端…';

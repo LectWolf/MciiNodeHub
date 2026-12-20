@@ -502,4 +502,160 @@ test('Server Portal serves product overview, live stats, downloads & interactive
   await page.locator('#rel-upload-dropzone').waitFor({ state: 'visible' });
   await page.locator('#rel-r2-section').waitFor({ state: 'visible' });
   await capture('admin-settings-release-dark');
+
+  // --- Full Web Edition (/app) API policies & Desktop/Mobile E2E ---
+  const webHeaders = { Authorization: `Bearer ${token}`, 'X-MCII-Client': 'web', 'Content-Type': 'application/json' };
+  const desktopHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+  // 1. Datacenter / IP quality stripped on web, retained on desktop
+  const detDesktop = await (await fetch(`${app.url}/api/sources/${partialId}/details?version=1&page=0`, { headers: desktopHeaders })).json();
+  const detWeb = await (await fetch(`${app.url}/api/sources/${partialId}/details?version=1&page=0`, { headers: webHeaders })).json();
+  assert.ok(detDesktop.nodes.some(n => n.exitRegion?.quality), 'desktop should see exit quality');
+  assert.equal(detWeb.nodes.some(n => n.exitRegion?.quality), false, 'web must strip exit quality');
+  assert.ok(detWeb.nodes.some(n => n.usage), 'web should keep community usage stats');
+
+  // 2. Source publish / patch / delete blocked on web (403)
+  assert.equal((await fetch(`${app.url}/api/sources`, { method: 'POST', headers: webHeaders, body: JSON.stringify({ title: 'x' }) })).status, 403);
+  assert.equal((await fetch(`${app.url}/api/sources/${partialId}`, { method: 'PATCH', headers: webHeaders, body: JSON.stringify({ title: 'x' }) })).status, 403);
+  assert.equal((await fetch(`${app.url}/api/sources/${partialId}`, { method: 'DELETE', headers: webHeaders })).status, 403);
+
+  // 3. Subscription cap: max 3 creations on web, edits allowed, desktop unlimited
+  const webUser = await (await fetch(`${app.url}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'web_cap_user', displayName: '网页用户', password: 'test-password-123' })
+  })).json();
+  const wuWeb = { Authorization: `Bearer ${webUser.token}`, 'X-MCII-Client': 'web', 'Content-Type': 'application/json' };
+  const wuDesk = { Authorization: `Bearer ${webUser.token}`, 'Content-Type': 'application/json' };
+  const subIds = [];
+  for (let i = 1; i <= 3; i++) {
+    const r = await fetch(`${app.url}/api/subscriptions`, {
+      method: 'POST',
+      headers: wuWeb,
+      body: JSON.stringify({ title: `网页订阅 ${i}`, profileId: 0, sources: [{ id: partialId, version: 1, follow: true }] })
+    });
+    assert.equal(r.status, 201, `web sub ${i} should succeed`);
+    subIds.push((await r.json()).id);
+  }
+  const web4th = await fetch(`${app.url}/api/subscriptions`, {
+    method: 'POST',
+    headers: wuWeb,
+    body: JSON.stringify({ title: '网页订阅 4', profileId: 0, sources: [{ id: partialId, version: 1, follow: true }] })
+  });
+  assert.equal(web4th.status, 403, 'web 4th subscription must be rejected');
+  // Editing existing subscription still allowed on web
+  const webEdit = await fetch(`${app.url}/api/subscriptions/${subIds[0]}`, {
+    method: 'PUT',
+    headers: wuWeb,
+    body: JSON.stringify({ title: '网页订阅 1-已改', profileId: 0, sources: [{ id: partialId, version: 1, follow: true }] })
+  });
+  assert.equal(webEdit.status, 200);
+  // Desktop can create 4th subscription cleanly
+  const desk4th = await fetch(`${app.url}/api/subscriptions`, {
+    method: 'POST',
+    headers: wuDesk,
+    body: JSON.stringify({ title: '桌面订阅 4', profileId: 0, sources: [{ id: partialId, version: 1, follow: true }] })
+  });
+  assert.equal(desk4th.status, 201);
+
+  // 4. Strategy groups preview endpoint
+  const pgPreview = await fetch(`${app.url}/api/proxy-groups/preview`, {
+    method: 'POST',
+    headers: wuWeb,
+    body: JSON.stringify({ subscriptionId: subIds[0] })
+  });
+  assert.equal(pgPreview.status, 200);
+  const pgJson = await pgPreview.json();
+  assert.ok(Array.isArray(pgJson.groups) && pgJson.groups.length > 0, 'proxy groups preview should return groups');
+
+  // 5. Playwright /app desktop (1280x820) flow
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.goto(`${app.url}/app`, { waitUntil: 'networkidle' });
+  await page.evaluate(t => {
+    localStorage.setItem('mcii-local-web-session', t);
+    localStorage.removeItem('mcii:webClientNoticeDone');
+  }, webUser.token);
+  await page.reload({ waitUntil: 'networkidle' });
+  // First-visit client reminder modal
+  await page.locator('#app-modal').waitFor({ state: 'visible' });
+  assert.match(await page.locator('#modal-title').textContent(), /建议使用桌面客户端/);
+  await page.getByRole('button', { name: '继续使用网页版' }).click();
+  await page.locator('#app-modal').waitFor({ state: 'hidden' });
+  // Titlebar download button opens download modal
+  await page.locator('#web-download-btn').click();
+  await page.locator('#app-modal').waitFor({ state: 'visible' });
+  assert.match(await page.locator('#modal-title').textContent(), /下载桌面客户端/);
+  await page.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.locator('#app-modal').waitFor({ state: 'hidden' });
+  // Open source details -> verify quality gate & no test button
+  await page.locator('.card-title').first().click();
+  await page.locator('.web-quality-gate').first().waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#details-test').isVisible(), false);
+  await capture('web-app-desktop-dark');
+  // Strategy groups tab (read-only, no test bolt button)
+  await page.locator('[data-tab="proxy-groups"]').click();
+  await page.locator('.proxy-group-card').first().waitFor({ state: 'visible' });
+  assert.equal(await page.locator('[data-group-test-btn]').count(), 0);
+  // Publish tab shows desktop-only gate
+  await page.locator('[data-tab="publish"]').click();
+  await page.locator('#web-publish-gate').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#open-publish-modal').isVisible(), false);
+  // Check zero native title tooltips & no horizontal overflow on desktop
+  const desktopAudit = await page.evaluate(() => ({
+    nativeTitles: document.querySelectorAll('[title]').length,
+    overflow: document.documentElement.scrollWidth > window.innerWidth
+  }));
+  assert.equal(desktopAudit.nativeTitles, 0, 'no native title attributes on /app');
+  assert.equal(desktopAudit.overflow, false, 'no horizontal overflow on desktop /app');
+
+  // 6. Playwright /app mobile (390x844) flow
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('[data-mobile-tab="discover"]').click();
+  await page.locator('#discover').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#mobile-bottom-bar').isVisible(), true);
+  assert.equal(await page.locator('#mobile-nav-toggle').isVisible(), true);
+  const mobileAudit = await page.evaluate(() => ({
+    overflow: document.documentElement.scrollWidth > window.innerWidth
+  }));
+  assert.equal(mobileAudit.overflow, false, 'no horizontal overflow on mobile /app');
+  await capture('web-app-mobile-dark');
+  await page.locator('#mobile-nav-toggle').click();
+  await page.locator('#main-sidebar.is-open').waitFor({ state: 'visible' });
+  await capture('web-app-mobile-drawer-dark');
+  await page.locator('#mobile-drawer-backdrop').click({ position: { x: 350, y: 200 } });
+
+  // 7. Homepage must NOT expose /admin link; foreground admin session opens /admin seamlessly on mobile
+  const portalHtml = await (await fetch(`${app.url}/`)).text();
+  assert.equal(/href=["']\/admin["']/.test(portalHtml), false, 'portal homepage must not expose /admin link');
+  assert.equal(await page.locator('#sidebar-admin-link').isVisible(), false, 'regular user must not see admin link');
+
+  const admRes = await (await fetch(`${app.url}/api/admin/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: adminPassword })
+  })).json();
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.evaluate(t => {
+    localStorage.setItem('mcii-local-web-session', t);
+    localStorage.removeItem('mcii-admin-session');
+    localStorage.setItem('mcii:webClientNoticeDone', '1');
+  }, admRes.token);
+  await page.goto(`${app.url}/app`, { waitUntil: 'networkidle' });
+  await page.locator('#sidebar-admin-link').waitFor({ state: 'visible' });
+
+  // Navigate directly to /admin using ONLY mcii-local-web-session (no mcii-admin-session!)
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${app.url}/admin`, { waitUntil: 'networkidle' });
+  await page.locator('#admin-shell').waitFor({ state: 'visible' });
+  const admMobileAudit = await page.evaluate(() => ({
+    nativeTitles: document.querySelectorAll('[title]:not(iframe)').length,
+    overflow: document.documentElement.scrollWidth > window.innerWidth
+  }));
+  assert.equal(admMobileAudit.nativeTitles, 0, 'no native title on mobile /admin');
+  assert.equal(admMobileAudit.overflow, false, 'no page-level horizontal overflow on mobile /admin');
+  await capture('admin-mobile-dark');
+  await page.locator('#adm-collapse-btn').click();
+  await page.locator('#adm-sidebar.is-mobile-open').waitFor({ state: 'visible' });
+  await capture('admin-mobile-drawer-dark');
+  await page.locator('#adm-drawer-backdrop').click({ position: { x: 350, y: 200 } });
 });

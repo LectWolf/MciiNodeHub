@@ -223,7 +223,7 @@ test('local PostgreSQL and Redis cover upload, refresh, feedback and stable link
   assert.equal(saved.status,201,JSON.stringify(saved.data));
   const path=new URL(saved.data.url).pathname;
   assert.equal(parse((await req(path)).data).proxies.length,1);
-  await app.db.query("UPDATE sources SET fetched_at=now()-interval '11 minutes' WHERE id=$1",[id]);
+  await app.db.query("UPDATE sources SET fetched_at=now()-interval '130 minutes' WHERE id=$1",[id]);
   upstream=[...source,{...source[0],name:'新节点',server:'c.example',password:'third-fixture'}];
   const changed=await post(`/api/sources/${id}/refresh`,user.token,{});
   assert.equal(changed.status,200,JSON.stringify(changed.data));
@@ -246,7 +246,7 @@ test('local PostgreSQL and Redis cover upload, refresh, feedback and stable link
   assert.deepEqual(parse((await req(path)).data).dns.nameserver,['https://dns.example/dns-query']);
   assert.equal((await req('/api/rule-profiles/'+createdProfile.data.id,{method:'DELETE',token:user.token})).status,409);
   upstream=[{...source[0],name:'换地址',server:'new.example'},source[1]];
-  await app.db.query("UPDATE sources SET fetched_at=now()-interval '11 minutes' WHERE id=$1",[id]);
+  await app.db.query("UPDATE sources SET fetched_at=now()-interval '130 minutes' WHERE id=$1",[id]);
   assert.equal((await post(`/api/sources/${id}/refresh`,user.token,{})).status,200);
   const rematched=await req(`/api/subscriptions/${saved.data.id}/selection`,{token:user.token});
   assert.equal(rematched.data.sources[0].nodes[0].via,'credentials');
@@ -254,7 +254,7 @@ test('local PostgreSQL and Redis cover upload, refresh, feedback and stable link
   const next=(await req(`/api/sources/${id}/nodes`,{token:user.token})).data;
   assert.equal(next.length,2);
   outage=true;
-  await app.db.query("UPDATE sources SET fetched_at=now()-interval '11 minutes' WHERE id=$1",[id]);
+  await app.db.query("UPDATE sources SET fetched_at=now()-interval '130 minutes' WHERE id=$1",[id]);
   assert.equal((await post(`/api/sources/${id}/refresh`,user.token,{})).status,503);
   assert.equal((await req(`/api/sources/${id}/nodes`,{token:user.token})).data.length,2);
   // Verify the legacy bcrypt digest and both legacy token lengths can be used after a one-time import.
@@ -354,7 +354,7 @@ test('local PostgreSQL and Redis cover upload, refresh, feedback and stable link
   const combinedPath=new URL(combined.data.url).pathname;
   outage=false;
   upstream=[];
-  await app.db.query("UPDATE sources SET fetched_at=now()-interval '11 minutes' WHERE id=$1",[limited.data.id]);
+  await app.db.query("UPDATE sources SET fetched_at=now()-interval '130 minutes' WHERE id=$1",[limited.data.id]);
   assert.equal((await post('/api/sources/'+limited.data.id+'/refresh',user.token,{})).status,200);
   const missing=await req('/api/subscriptions/'+combined.data.id+'/selection',{token:user.token});
   const prunedSource=missing.data.sources.find(source=>source.id===limited.data.id);
@@ -584,7 +584,7 @@ test('encrypted storage, email verification/reset, OAuth unbind, sub v2ray/rotat
   // 6. 8 小时自动刷新调度（活跃来源更新、7天无拉取休眠来源跳过）+ 7天过期 usage_reports 自动清理
   upstreamVersion=2;
   upstreamNodes=[{name:'自动刷新节点-v2',type:'ss',server:'auto2.example',port:443,cipher:'aes-128-gcm',password:'pw2'}];
-  await app.db.query("UPDATE sources SET fetched_at=now()-interval '20 minutes', next_refresh_at=now()-interval '1 minute' WHERE id=$1",[srcId]);
+  await app.db.query("UPDATE sources SET fetched_at=now()-interval '130 minutes', next_refresh_at=now()-interval '1 minute' WHERE id=$1",[srcId]);
   await app.db.query("INSERT INTO usage_reports(source_id,account_id,source_version,passed,failed,tested_at,country) VALUES($1,$2,1,1,0,now()-interval '8 days','CN')",[srcId,oauthOnlyId]);
   const tick1=await app.runSchedulerTick();
   assert.equal(tick1.refreshed,1);
@@ -595,11 +595,24 @@ test('encrypted storage, email verification/reset, OAuth unbind, sub v2ray/rotat
   // 将订阅设为 8 天未拉取 -> 自动刷新应跳过此来源
   upstreamNodes=[{name:'自动刷新节点-v3',type:'ss',server:'auto3.example',port:443,cipher:'aes-128-gcm',password:'pw3'}];
   await app.db.query("UPDATE subscriptions SET last_pulled_at=now()-interval '8 days' WHERE id=$1",[subId]);
-  await app.db.query("UPDATE sources SET fetched_at=now()-interval '20 minutes', next_refresh_at=now()-interval '1 minute' WHERE id=$1",[srcId]);
+  await app.db.query("UPDATE sources SET fetched_at=now()-interval '130 minutes', next_refresh_at=now()-interval '1 minute' WHERE id=$1",[srcId]);
   const tick2=await app.runSchedulerTick();
   assert.equal(tick2.refreshed,0);
 
-  // 用户手动点击「更新订阅」重新拉取并唤醒活跃状态
+  // 2 小时冷却保护：60 分钟前拉取过的来源不允许再次拉取（单源 429，订阅跳过）
+  await app.db.query("UPDATE sources SET fetched_at=now()-interval '60 minutes' WHERE id=$1",[srcId]);
+  assert.equal((await api(`/api/sources/${srcId}/refresh`,{method:'POST',token:aliceToken,body:{}})).status,429);
+  const coolRefresh=await api(`/api/subscriptions/${subId}/refresh`,{method:'POST',token:aliceToken,body:{}});
+  assert.equal(coolRefresh.status,200);
+  assert.equal(coolRefresh.data.refreshed,0);
+  assert.equal(coolRefresh.data.skipped,1);
+
+  // 防滥用限制：单订阅超过 30 个来源直接返回 422
+  const tooManySources=Array.from({length:31},(_,i)=>({id:`00000000-0000-4000-8000-${String(i).padStart(12,'0')}`,version:1,follow:true}));
+  assert.equal((await api('/api/subscriptions',{method:'POST',token:aliceToken,body:{title:'超限组合',sources:tooManySources}})).status,422);
+
+  // 满 2 小时后用户手动点击「更新订阅」重新拉取并唤醒活跃状态
+  await app.db.query("UPDATE sources SET fetched_at=now()-interval '130 minutes' WHERE id=$1",[srcId]);
   const manualRefresh=await api(`/api/subscriptions/${subId}/refresh`,{method:'POST',token:aliceToken,body:{}});
   assert.equal(manualRefresh.status,200);
   assert.equal(manualRefresh.data.refreshed,1);
@@ -646,7 +659,7 @@ test('encrypted storage, email verification/reset, OAuth unbind, sub v2ray/rotat
     {name:'自动刷新节点-v4-A',type:'ss',server:'auto4a.example',port:443,cipher:'aes-128-gcm',password:'pw4a'},
     {name:'自动刷新节点-v4-B',type:'ss',server:'auto4b.example',port:443,cipher:'aes-128-gcm',password:'pw4b'}
   ];
-  await app.db.query("UPDATE sources SET fetched_at=now()-interval '20 minutes' WHERE id=$1",[srcId]);
+  await app.db.query("UPDATE sources SET fetched_at=now()-interval '130 minutes' WHERE id=$1",[srcId]);
   const followRefresh=await api(`/api/subscriptions/${followSub.data.id}/refresh`,{method:'POST',token:aliceToken,body:{}});
   assert.equal(followRefresh.status,200);
   assert.equal(followRefresh.data.refreshed,1);
@@ -664,7 +677,7 @@ test('encrypted storage, email verification/reset, OAuth unbind, sub v2ray/rotat
   upstreamNodes=[
     {name:'自动刷新节点-v5-改名保留',type:'ss',server:'auto4a.example',port:443,cipher:'aes-128-gcm',password:'pw4a'}
   ];
-  await app.db.query("UPDATE sources SET fetched_at=now()-interval '20 minutes' WHERE id=$1",[srcId]);
+  await app.db.query("UPDATE sources SET fetched_at=now()-interval '130 minutes' WHERE id=$1",[srcId]);
   const pickRefresh=await api(`/api/subscriptions/${pickSub.data.id}/refresh`,{method:'POST',token:aliceToken,body:{}});
   assert.equal(pickRefresh.status,200);
   assert.equal(pickRefresh.data.prunedCount,1);

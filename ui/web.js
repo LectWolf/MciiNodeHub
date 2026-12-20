@@ -9,6 +9,7 @@ if (!window.mcii && !window.__TAURI__?.core?.invoke && ['http:', 'https:'].inclu
   async function request(path,{method='GET',body,headers={}}={}) {
     const token=storage.getItem(sessionKey);
     const response=await fetch(path,{method,body:body===undefined ? undefined : JSON.stringify(body),headers:{
+      'X-MCII-Client':'web',
       ...headers,...(token && {Authorization:'Bearer '+token}),...(body!==undefined && {'Content-Type':'application/json'})
     }});
     if (!response.ok && response.status!==304) {
@@ -32,6 +33,26 @@ if (!window.mcii && !window.__TAURI__?.core?.invoke && ['http:', 'https:'].inclu
     bindEmail:input=>write('/api/me/email',input,'PUT'),
     unbindOAuth:provider=>request('/api/me/identities/'+encodeURIComponent(provider),{method:'DELETE'}).then(r=>r.json()),
     authOptions:()=>json('/api/auth/options'),
+    oauthProviders:()=>json('/api/auth/oauth/providers'),
+    async oauthStart(provider,link=false) {
+      const data=await write('/api/auth/oauth/start',{provider,link:Boolean(link),webReturn:true},'POST');
+      try {
+        window.sessionStorage.setItem('mcii-web-oauth-pending',JSON.stringify({
+          poll:data.poll,
+          link:Boolean(link),
+          provider,
+          expiresAt:Date.now()+(data.expiresIn || 600)*1000
+        }));
+      } catch {}
+      window.location.assign(data.url);
+      return {poll:data.poll,expiresIn:data.expiresIn || 600,redirecting:true};
+    },
+    async oauthPoll(poll) {
+      const res=await write('/api/auth/oauth/poll',{poll},'POST');
+      if (res?.token) storage.setItem(sessionKey,res.token);
+      return res;
+    },
+    clientRelease:()=>json('/api/client/release'),
     sendAuthEmailCode:input=>write('/api/auth/email/code',input,'POST'),
     async loginWithEmailCode(input) {
       const {token,user}=await write('/api/auth/login/code',input,'POST');
@@ -101,7 +122,7 @@ if (!window.mcii && !window.__TAURI__?.core?.invoke && ['http:', 'https:'].inclu
     copy:value=>navigator.clipboard.writeText(value),
     engineStatus:async()=>({installed:false}),
     engineMirrors:desktopOnly,
-    appVersion:async()=>'1.0.1',
+    appVersion:async()=>'1.0.6',
     onEngineMirrorProbe:()=>()=>{},
     updateMirrors:desktopOnly,
     updateCheck:desktopOnly,
@@ -115,7 +136,9 @@ if (!window.mcii && !window.__TAURI__?.core?.invoke && ['http:', 'https:'].inclu
     settings:async()=>({testConcurrency:32,mixedPort:17890,outboundMode:'rule',closeBehavior:'ask'}),
     setSettings:async input=>input,
     proxyStatus:async()=>({running:false,mode:'rule',systemProxy:false,tunEnabled:false,tunElevated:false,mixedPort:17890,upRate:0,downRate:0,upTotal:0,downTotal:0,connections:0,telemetrySentCount:0}),
-    proxyStart:desktopOnly,proxyStop:desktopOnly,proxySetMode:desktopOnly,proxySetSystemProxy:desktopOnly,proxySetTun:desktopOnly,proxyElevate:desktopOnly,proxyProxies:desktopOnly,proxySelect:desktopOnly,proxyTestGroup:desktopOnly,proxyPreviewGroups:desktopOnly,proxyTestOfflineGroup:desktopOnly,proxyTestNode:desktopOnly,proxyReportNow:desktopOnly,
+    proxyStart:desktopOnly,proxyStop:desktopOnly,proxySetMode:desktopOnly,proxySetSystemProxy:desktopOnly,proxySetTun:desktopOnly,proxyElevate:desktopOnly,proxyProxies:desktopOnly,proxySelect:desktopOnly,proxyTestGroup:desktopOnly,
+    proxyPreviewGroups:(yaml,subscriptionId=null)=>write('/api/proxy-groups/preview',subscriptionId ? {subscriptionId} : {yaml},'POST'),
+    proxyTestOfflineGroup:desktopOnly,proxyTestNode:desktopOnly,proxyReportNow:desktopOnly,
     origin:async()=>'',
     bootstrap:()=>json('/api/bootstrap'),
     sourceShares:id=>json(pathFor(id)+'/shares'),

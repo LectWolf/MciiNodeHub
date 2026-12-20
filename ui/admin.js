@@ -5,7 +5,9 @@
   const icons = window.mciiIcons;
   const flags = window.mciiFlags;
   const STORAGE_TOKEN = 'mcii-admin-session';
+  const WEB_STORAGE_TOKEN = 'mcii-local-web-session';
   const STORAGE_THEME = 'mcii-admin-theme';
+  const getActiveToken = () => localStorage.getItem(STORAGE_TOKEN) || localStorage.getItem(WEB_STORAGE_TOKEN) || '';
 
   const TAB_TITLES = {
     overview: '数据总览',
@@ -329,7 +331,7 @@
 
   // API client
   async function request(path, body, method = body !== undefined ? 'POST' : 'GET') {
-    const token = localStorage.getItem(STORAGE_TOKEN);
+    const token = getActiveToken();
     const res = await fetch(path, {
       method,
       headers: {
@@ -1455,7 +1457,7 @@
     const progWrap = $('rel-upload-progress');
     const progFill = $('rel-upload-progress-fill');
     const version = $('admin-release-form').elements.relVersion.value.trim();
-    const token = localStorage.getItem(STORAGE_TOKEN);
+    const token = getActiveToken();
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/admin/release/upload');
     if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
@@ -2036,8 +2038,19 @@
   };
 
   // Navigation & Filters
+  function setMobileDrawer(open) {
+    const sb = $('adm-sidebar');
+    const bd = $('adm-drawer-backdrop');
+    if (!sb || !bd) return;
+    hideTooltip();
+    const next = Boolean(open);
+    sb.classList.toggle('is-mobile-open', next);
+    bd.hidden = !next;
+  }
+
   async function switchTab(tab) {
     state.tab = TAB_TITLES[tab] ? tab : 'overview';
+    setMobileDrawer(false);
     $('adm-page-title').textContent = TAB_TITLES[state.tab];
     document.querySelectorAll('[data-admin-tab]').forEach(btn => {
       btn.classList.toggle('is-active', btn.dataset.adminTab === state.tab);
@@ -2068,7 +2081,15 @@
       if (state.settingsCat === 'mail') void loadEmailPreview();
     };
   });
-  $('adm-collapse-btn').onclick = () => $('admin-shell').classList.toggle('is-collapsed');
+  $('adm-collapse-btn').onclick = () => {
+    if (window.innerWidth <= 768) {
+      setMobileDrawer(!$('adm-sidebar')?.classList.contains('is-mobile-open'));
+    } else {
+      $('admin-shell').classList.toggle('is-collapsed');
+    }
+  };
+  const admBackdrop = $('adm-drawer-backdrop');
+  if (admBackdrop) admBackdrop.onclick = () => setMobileDrawer(false);
   $('adm-refresh-btn').onclick = async () => {
     const btn = $('adm-refresh-btn');
     btn.classList.add('is-spinning');
@@ -2156,7 +2177,10 @@
     }
     resetLogout();
     await request('/api/auth/logout', {}, 'POST').catch(() => {});
+    const hadAdminToken = Boolean(localStorage.getItem(STORAGE_TOKEN));
     localStorage.removeItem(STORAGE_TOKEN);
+    if (!hadAdminToken) localStorage.removeItem(WEB_STORAGE_TOKEN);
+    setMobileDrawer(false);
     $('admin-shell').hidden = true;
     $('admin-login-screen').hidden = false;
   };
@@ -2202,10 +2226,14 @@
     }
   };
 
-  if (localStorage.getItem(STORAGE_TOKEN)) {
+  if (getActiveToken()) {
     enterShell().catch(err => {
       if (err?.status === 401 || err?.status === 403) {
-        localStorage.removeItem(STORAGE_TOKEN);
+        if (localStorage.getItem(STORAGE_TOKEN)) {
+          localStorage.removeItem(STORAGE_TOKEN);
+        } else if (err?.status === 403) {
+          $('admin-error').textContent = '当前前台登录账号无管理员权限，请使用管理员账号登录';
+        }
         $('admin-shell').hidden = true;
         $('admin-login-screen').hidden = false;
       } else {

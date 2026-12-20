@@ -307,6 +307,7 @@
     iconStyle = 'standard',
     selected = false,
     selectable = false,
+    hideDelayAction = false,
     onSelect = null,
     onTestDelay = null
   }) {
@@ -364,45 +365,47 @@
     const meta = el('div', null, 'proxy-chip-meta');
     meta.append(el('span', formatProtocolText(kind), 'proxy-tile-proto'));
 
-    const delayBtn = document.createElement('button');
-    delayBtn.type = 'button';
-    delayBtn.className = 'proxy-delay-btn';
-    delayBtn.dataset.delayBtn = '1';
-    if (testing) {
-      delayBtn.classList.add('is-testing', 'state-testing');
-      delayBtn.disabled = true;
-      delayBtn.dataset.tip = '测速中…';
-      delayBtn.setAttribute('aria-label', `测速中：${cleanName}`);
-      const sp = icons()?.createIcon('spinner');
-      if (sp) delayBtn.append(sp);
-    } else if (delay === null || delay === undefined) {
-      delayBtn.classList.add('is-untested');
-      delayBtn.dataset.tip = '点击测速此节点';
-      delayBtn.setAttribute('aria-label', `测速节点：${cleanName}`);
-      const icon = icons()?.createIcon('bolt');
-      if (icon) delayBtn.append(icon);
-    } else if (delay <= 0) {
-      delayBtn.classList.add('state-fail');
-      delayBtn.textContent = '超时';
-      delayBtn.dataset.tip = '点击重测';
-      delayBtn.setAttribute('aria-label', `重测节点：${cleanName}`);
-    } else {
-      delayBtn.classList.add(delayStateClass(delay));
-      delayBtn.textContent = `${delay} ms`;
-      delayBtn.dataset.tip = delay >= 600 ? '延迟较高，点击重测' : '点击重测';
-      delayBtn.setAttribute('aria-label', `重测节点：${cleanName}`);
-    }
+    if (!hideDelayAction) {
+      const delayBtn = document.createElement('button');
+      delayBtn.type = 'button';
+      delayBtn.className = 'proxy-delay-btn';
+      delayBtn.dataset.delayBtn = '1';
+      if (testing) {
+        delayBtn.classList.add('is-testing', 'state-testing');
+        delayBtn.disabled = true;
+        delayBtn.dataset.tip = '测速中…';
+        delayBtn.setAttribute('aria-label', `测速中：${cleanName}`);
+        const sp = icons()?.createIcon('spinner');
+        if (sp) delayBtn.append(sp);
+      } else if (delay === null || delay === undefined) {
+        delayBtn.classList.add('is-untested');
+        delayBtn.dataset.tip = '点击测速此节点';
+        delayBtn.setAttribute('aria-label', `测速节点：${cleanName}`);
+        const icon = icons()?.createIcon('bolt');
+        if (icon) delayBtn.append(icon);
+      } else if (delay <= 0) {
+        delayBtn.classList.add('state-fail');
+        delayBtn.textContent = '超时';
+        delayBtn.dataset.tip = '点击重测';
+        delayBtn.setAttribute('aria-label', `重测节点：${cleanName}`);
+      } else {
+        delayBtn.classList.add(delayStateClass(delay));
+        delayBtn.textContent = `${delay} ms`;
+        delayBtn.dataset.tip = delay >= 600 ? '延迟较高，点击重测' : '点击重测';
+        delayBtn.setAttribute('aria-label', `重测节点：${cleanName}`);
+      }
 
-    if (typeof onTestDelay === 'function') {
-      delayBtn.onclick = event => {
-        event.stopPropagation();
-        onTestDelay();
-      };
-    } else {
-      delayBtn.disabled = true;
-    }
+      if (typeof onTestDelay === 'function') {
+        delayBtn.onclick = event => {
+          event.stopPropagation();
+          onTestDelay();
+        };
+      } else {
+        delayBtn.disabled = true;
+      }
 
-    meta.append(delayBtn);
+      meta.append(delayBtn);
+    }
     tile.append(head, meta);
     return tile;
   }

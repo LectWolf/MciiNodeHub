@@ -1283,3 +1283,47 @@ textarea:-webkit-autofill:focus {
 .adm-promo-pill strong { color: var(--text); font-weight: 700; }
 .adm-promo-pill.is-human strong { color: #10b981; }
 .adm-promo-pill.is-bot strong { color: #f43f5e; }
+
+/* Mobile drawer & responsive layout */
+.adm-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(2px);
+  z-index: 85;
+}
+@media (max-width: 768px) {
+  html, body { overflow-x: hidden; }
+  .adm-shell { display: block; width: 100%; min-width: 0; }
+  .adm-main { width: 100%; min-width: 0; }
+  .adm-sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(268px, 84vw);
+    z-index: 95;
+    transform: translateX(-105%);
+    transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.42);
+    overflow-y: auto;
+  }
+  .adm-sidebar.is-mobile-open { transform: translateX(0); }
+  .adm-topbar { padding: 0 12px; gap: 8px; }
+  .adm-topbar-title { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .adm-content { padding: 12px; overflow-x: hidden; }
+  .adm-card { padding: 12px; min-width: 0; }
+  .adm-card-head { flex-wrap: wrap; gap: 8px; }
+  .adm-toolbar, .adm-filter-row, .adm-filters { flex-wrap: wrap; gap: 8px; }
+  .adm-search-box, .adm-select { flex: 1 1 140px; min-width: 0; max-width: 100%; }
+  .adm-select-trigger { width: 100%; }
+  .adm-seg { max-width: 100%; flex-wrap: wrap; }
+  .adm-table-wrap { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; }
+  .adm-settings-cats { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+  .adm-modal { width: min(94vw, 680px); max-height: 90dvh; }
+  .adm-node-grid { grid-template-columns: minmax(0, 1fr); }
+  .adm-login-card { width: min(94vw, 420px); padding: 20px; }
+}
+@media (max-width: 460px) {
+  #adm-env-pill { display: none; }
+}

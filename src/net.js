@@ -65,9 +65,10 @@ async function resolvePublic(url, signal) {
   return candidates.find(({family})=>family===4) || candidates[0];
 }
 
-export async function fetchUpstream(value) {
+export async function fetchUpstream(value, { timeoutMs = 20000 } = {}) {
   let url=validatedUpstream(value);
-  const signal=AbortSignal.timeout(20000);
+  const effectiveTimeout=Math.min(60000,Math.max(2000,Number(timeoutMs) || 20000));
+  const signal=AbortSignal.timeout(effectiveTimeout);
   try {
     for (let hop=0; hop<4; hop++) {
       const ip=await resolvePublic(url,signal);

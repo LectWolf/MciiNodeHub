@@ -20,10 +20,16 @@
 <body>
   <header class="titlebar" data-tauri-drag-region>
     <div class="titlebar-brand" data-tauri-drag-region>
+      <button type="button" id="mobile-nav-toggle" class="theme-toggle mobile-nav-toggle" aria-label="打开导航菜单" aria-expanded="false" aria-controls="main-sidebar" data-tip="导航菜单" hidden>
+        <span data-icon-slot="menu" aria-hidden="true"></span>
+      </button>
       <img src="assets/mcii-logo-mark.svg" alt="" width="22" height="22" class="brand-logo" data-tauri-drag-region>
       <span class="brand-name" data-tauri-drag-region>MCII 节点共享</span>
     </div>
     <div class="titlebar-actions">
+      <button type="button" id="web-download-btn" class="theme-toggle web-download-btn" aria-label="下载桌面客户端" data-tip="下载桌面客户端" hidden>
+        <span data-icon-slot="download" aria-hidden="true"></span>
+      </button>
       <div id="theme-control" class="theme-control">
         <button type="button" id="theme-toggle" class="theme-toggle" aria-label="外观模式" aria-expanded="false" aria-controls="theme-menu" data-tip="外观模式">
           <span id="theme-icon" class="theme-glyph" aria-hidden="true"></span>
@@ -128,7 +134,8 @@
   </main>
 
   <div id="shell" class="shell" hidden>
-    <aside class="sidebar">
+    <div id="mobile-drawer-backdrop" class="mobile-drawer-backdrop" hidden></div>
+    <aside id="main-sidebar" class="sidebar">
       <nav aria-label="主导航">
         <div class="nav-group-label">节点发现</div>
         <button type="button" data-tab="discover" class="active" aria-current="page"><span class="nav-icon" data-icon-slot="discover" aria-hidden="true"></span><span>发现订阅</span></button>
@@ -140,6 +147,7 @@
         <button type="button" data-tab="subscriptions"><span class="nav-icon" data-icon-slot="subscriptions" aria-hidden="true"></span><span>我的订阅</span></button>
         <button type="button" data-tab="publish"><span class="nav-icon" data-icon-slot="publish" aria-hidden="true"></span><span>发布来源</span></button>
         <button type="button" data-tab="rules"><span class="nav-icon" data-icon-slot="rules" aria-hidden="true"></span><span>规则配置</span></button>
+        <a id="sidebar-admin-link" class="nav-admin-link" href="/admin" hidden><span class="nav-icon" data-icon-slot="shield" aria-hidden="true"></span><span>管理后台</span></a>
       </nav>
       <div class="sidebar-foot">
         <div class="engine-foot-row" id="engine-status-row">
@@ -164,6 +172,7 @@
                 </button>
               </div>
             </div>
+            <a id="account-admin-link" class="account-menu-link" href="/admin" hidden><span data-icon-slot="shield" aria-hidden="true"></span>管理后台</a>
             <button type="button" id="account-settings"><span data-icon-slot="settings"></span>系统设置</button>
             <button type="button" id="account-tour"><span data-icon-slot="book"></span>使用教程</button>
             <button type="button" id="account-theme"><span data-icon-slot="themeSystem"></span><span id="account-theme-text">切换外观</span></button>
@@ -424,6 +433,7 @@
             </div>
           </div>
           <div class="save-bar-actions">
+            <span id="web-sub-quota-badge" class="status-pill web-sub-quota-badge" hidden></span>
             <button type="button" class="quiet" id="start-proxy-from-compose">
               <span data-icon-slot="play" aria-hidden="true"></span>
               <span>启用代理</span>
@@ -523,6 +533,7 @@
             <p>查看分组选路与延迟状态，点击节点可切换或单独测速。</p>
           </div>
           <div class="page-head-actions proxy-groups-toolbar">
+            <div id="proxy-sub-switcher" class="proxy-sub-switcher" hidden></div>
             <label class="proxy-group-search"><span data-icon-slot="search" aria-hidden="true"></span><input type="text" role="searchbox" id="proxy-group-search" aria-label="搜索策略组或节点" placeholder="搜索策略组或节点"></label>
             <button type="button" id="proxy-refresh-groups" class="icon-btn" aria-label="刷新策略组" data-tip="刷新策略组">
               <span data-icon-slot="refresh" aria-hidden="true"></span>
@@ -551,6 +562,17 @@
             <span>发布新来源</span>
           </button>
         </header>
+        <div id="web-publish-gate" class="panel web-publish-gate" hidden>
+          <div class="web-publish-gate-icon"><span data-icon-slot="lock" aria-hidden="true"></span></div>
+          <div class="web-publish-gate-copy">
+            <strong>发布与编辑来源需使用桌面客户端</strong>
+            <p class="muted">为保障社区节点质量，所有新来源及链接变更须在桌面客户端完成本机实测后上传；网页版仍可只读查看你已发布的来源。</p>
+          </div>
+          <button type="button" class="primary" id="web-publish-download-btn">
+            <span data-icon-slot="download" aria-hidden="true"></span>
+            <span>下载桌面客户端</span>
+          </button>
+        </div>
         <div id="mine" class="mine-grid"></div>
       </section>
 
@@ -559,7 +581,10 @@
         <div id="subscriptions-list-wrap">
           <header class="page-head">
             <div>
-              <h1 id="subscriptions-title">我的订阅</h1>
+              <div class="page-title-row">
+                <h1 id="subscriptions-title">我的订阅</h1>
+                <span id="subscriptions-web-quota-badge" class="status-pill web-sub-quota-badge" hidden></span>
+              </div>
               <p>点击卡片切换当前订阅，查看来源节点或导出配置。</p>
             </div>
             <button type="button" class="quiet" id="subscriptions-to-discover">
@@ -625,6 +650,13 @@
       </section>
     </main>
   </div>
+  <nav id="mobile-bottom-bar" class="mobile-bottom-bar" aria-label="快捷导航" hidden>
+    <button type="button" data-mobile-tab="discover" class="active"><span data-icon-slot="discover" aria-hidden="true"></span><span>发现</span></button>
+    <button type="button" data-mobile-tab="compose"><span data-icon-slot="compose" aria-hidden="true"></span><span>工作台</span></button>
+    <button type="button" data-mobile-tab="proxy-groups"><span data-icon-slot="layers" aria-hidden="true"></span><span>策略组</span></button>
+    <button type="button" data-mobile-tab="subscriptions"><span data-icon-slot="subscriptions" aria-hidden="true"></span><span>订阅</span></button>
+    <button type="button" data-mobile-action="more"><span data-icon-slot="menu" aria-hidden="true"></span><span>更多</span></button>
+  </nav>
 
   <!-- Custom Tooltip -->
   <div id="app-tooltip" class="app-tooltip" role="tooltip" hidden></div>
@@ -1011,7 +1043,7 @@
                 <button type="button" class="seg-btn" role="radio" data-settings-theme="dark">深色</button>
               </div>
             </div>
-            <div class="settings-section-card">
+            <div class="settings-section-card" id="settings-cache-block">
               <div class="settings-card-head-inline">
                 <div>
                   <h3>本机测速缓存</h3>

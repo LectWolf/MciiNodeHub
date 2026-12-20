@@ -73,7 +73,8 @@
     gauge: '<path d="M5 17a8.5 8.5 0 1 1 14 0"/><path d="m12 13 4-4.5"/><circle cx="12" cy="13.5" r="1.2" fill="currentColor" stroke="none"/>',
     externalLink: '<path d="M14 4.5h5.5V10M19.5 4.5l-9 9"/><path d="M10.5 6.5H6a1.5 1.5 0 0 0-1.5 1.5v10A1.5 1.5 0 0 0 6 19.5h10a1.5 1.5 0 0 0 1.5-1.5v-4.5"/>',
     book: '<path d="M4.5 5.5A2.5 2.5 0 0 1 7 3h12.5v16H7a2.5 2.5 0 0 0-2.5 2.5Z"/><path d="M4.5 19V5.5M8.5 7.5h7M8.5 11.5h5"/>',
-    lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'
+    lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    menu: '<path d="M4 7h16M4 12h16M4 17h16"/>'
   };
 
   function createIcon(name, className = '') {

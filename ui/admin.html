@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>运维管理后台 · MCII 节点共享</title>
   <link rel="icon" href="/favicon.svg">
-  <link rel="stylesheet" href="/admin.css?v=105">
-  <script src="/icons.js?v=105" defer></script>
-  <script src="/flags.js?v=105" defer></script>
-  <script src="/admin.js?v=105" defer></script>
+  <link rel="stylesheet" href="/admin.css?v=107">
+  <script src="/icons.js?v=107" defer></script>
+  <script src="/flags.js?v=107" defer></script>
+  <script src="/admin.js?v=107" defer></script>
 </head>
 <body>
   <!-- 登录界面 -->
@@ -34,7 +34,7 @@
         <button class="adm-btn adm-btn-primary adm-btn-block" type="submit" id="admin-login-btn">登录管理后台</button>
       </form>
       <div class="adm-login-foot">
-        <a href="/" class="adm-link">← 返回公开门户</a>
+        <a href="/app" class="adm-link">← 返回网页版</a>
         <button type="button" class="adm-icon-btn" id="login-theme-btn" data-tip="切换主题" aria-label="切换主题">
           <span data-icon-slot="themeDark"></span>
         </button>
@@ -44,6 +44,7 @@
 
   <!-- 中后台主框架 -->
   <div id="admin-shell" class="adm-shell" hidden>
+    <div id="adm-drawer-backdrop" class="adm-drawer-backdrop" hidden></div>
     <aside class="adm-sidebar" id="adm-sidebar" aria-label="管理导航">
       <div class="adm-brand">
         <img src="/assets/mcii-logo-mark.svg" alt="MCII" class="adm-logo-mark">
@@ -102,9 +103,9 @@
           </div>
         </div>
         <div class="adm-foot-actions">
-          <a href="/" class="adm-foot-btn" data-tip="返回门户">
+          <a href="/app" class="adm-foot-btn" data-tip="返回网页版">
             <span data-icon-slot="externalLink"></span>
-            <span class="adm-nav-label">门户</span>
+            <span class="adm-nav-label">网页版</span>
           </a>
           <button type="button" id="admin-logout" class="adm-foot-btn is-logout" data-tip="退出登录">
             <span data-icon-slot="back" id="adm-logout-icon"></span>

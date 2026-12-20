@@ -11,6 +11,7 @@ import { Pool } from 'pg';
 import { createClient } from 'redis';
 import bcrypt from 'bcryptjs';
 import ipaddr from 'ipaddr.js';
+import { parse as parseYaml } from 'yaml';
 import { countryOf, fetchUpstream, validatedUpstream } from './net.js';
 import { cleanQuota, defaultFilterKeywords, filterKeywords, HttpError, maxBody, normalizeNodes } from './nodes.js';
 import { migrateLegacyProfile, officialProfile, renderProfile, validateProfile } from './profiles.js';
@@ -40,7 +41,10 @@ const tokenFormat = /^[a-f0-9]{32}([a-f0-9]{32})?$/;
 const hash = value => createHash('sha256').update(value).digest();
 const tempToken = () => randomBytes(32).toString('hex');
 const passwordBytes = password => hash(password).toString('base64').replace(/=+$/,'');
-const tenMinutes = 600000;
+const twoHours = 2 * 60 * 60 * 1000;
+const maxCompositionSources = 30;
+const maxCompositionNodes = 2000;
+const refreshBatchTimeoutMs = 60000;
 const testTicketSeconds = 12 * 60 * 60;
 const cutoff = testTicketSeconds * 1000;
 const testWindow = 7;
@@ -48,6 +52,12 @@ const detailPageSize = 50;
 const detailReporterLimit = 40;
 const webFiles={
   '/':['portal.html','text/html; charset=utf-8'],
+  '/app':['index.html','text/html; charset=utf-8'],
+  '/style.css':['style.css','text/css; charset=utf-8'],
+  '/tauri.js':['tauri.js','text/javascript; charset=utf-8'],
+  '/web.js':['web.js','text/javascript; charset=utf-8'],
+  '/components.js':['components.js','text/javascript; charset=utf-8'],
+  '/app.js':['app.js','text/javascript; charset=utf-8'],
   '/admin':['admin.html','text/html; charset=utf-8'],
   '/admin.css':['admin.css','text/css; charset=utf-8'],
   '/admin.js':['admin.js','text/javascript; charset=utf-8'],
@@ -62,6 +72,58 @@ const webFiles={
   '/assets/mcii-logo-mark.svg':['assets/mcii-logo-mark.svg','image/svg+xml; charset=utf-8'],
   '/assets/mcii-logo-lockup.svg':['assets/mcii-logo-lockup.svg','image/svg+xml; charset=utf-8']
 };
+const isWebClient=req=>String(req.headers['x-mcii-client'] || '').trim().toLowerCase()==='web';
+const stripExitQualityFromDetails=payload=>({
+  ...payload,
+  nodes:(payload.nodes || []).map(node=>{
+    if (!node?.exitRegion || typeof node.exitRegion!=='object') return node;
+    const {quality,...rest}=node.exitRegion;
+    return {...node,exitRegion:Object.keys(rest).length ? rest : null};
+  })
+});
+function parseProxyGroupsFromYaml(rawYaml) {
+  let doc;
+  try {
+    doc=parseYaml(rawYaml);
+  } catch {
+    throw new HttpError(422,'解析策略组配置失败');
+  }
+  const kinds={
+    DIRECT:'Direct',
+    REJECT:'Reject',
+    'REJECT-DROP':'Reject',
+    PASS:'Direct',
+    COMPATIBLE:'Direct'
+  };
+  if (Array.isArray(doc?.proxies)) {
+    for (const p of doc.proxies) {
+      if (p && typeof p.name==='string' && p.name) {
+        kinds[p.name]=typeof p.type==='string' && p.type ? p.type : 'Proxy';
+      }
+    }
+  }
+  const kindMap={
+    select:'Selector',
+    'url-test':'URLTest',
+    fallback:'Fallback',
+    'load-balance':'LoadBalance',
+    relay:'Relay'
+  };
+  const groups=[];
+  if (Array.isArray(doc?.['proxy-groups'])) {
+    for (const g of doc['proxy-groups']) {
+      if (!g || typeof g.name!=='string' || !g.name) continue;
+      const rawType=String(g.type || 'select').toLowerCase();
+      const kind=kindMap[rawType] || 'Selector';
+      const all=Array.isArray(g.proxies)
+        ? g.proxies.filter(v=>typeof v==='string' && v)
+        : [];
+      kinds[g.name]=kind;
+      groups.push({name:g.name,kind,now:all[0] || null,all});
+    }
+  }
+  return {groups,delays:{},kinds};
+}
 
 function resolveDesktopBinary(release = null) {
   const uploaded = resolveUploadedBinary(release);
@@ -578,6 +640,9 @@ export async function startServer(options={}) {
   if (!/^[a-z0-9_.-]{3,32}$/.test(adminName)) throw new Error('MCII_ADMIN_USERNAME 格式无效');
   if (adminPassword && (Buffer.byteLength(adminPassword)<12 || Buffer.byteLength(adminPassword)>1024)) throw new Error('MCII_ADMIN_PASSWORD 需为 12–1024 字节');
   const fetchSource=options.fetchSource ?? fetchUpstream;
+  const refreshCooldownMs=Math.max(0,Number(options.refreshCooldownMs ?? twoHours));
+  const refreshBatchDeadlineMs=Math.max(100,Number(options.refreshBatchTimeoutMs ?? refreshBatchTimeoutMs));
+  const inFlightDetails=new Map();
   const sendMail=options.sendMail ?? sendSmtpMail;
   const dataKey=parseDataKey(options.dataKey ?? process.env.MCII_DATA_KEY ?? process.env.NODEPOOL_DATA_KEY);
   const trustedCidrs=parseTrustedProxies(options.trustedProxies ?? process.env.MCII_TRUSTED_PROXIES ?? process.env.MCII_TRUSTED_PROXY);
@@ -601,6 +666,7 @@ export async function startServer(options={}) {
       CREATE INDEX IF NOT EXISTS sources_title_trgm ON sources USING gin(lower(title) gin_trgm_ops);
       CREATE INDEX IF NOT EXISTS accounts_username_trgm ON accounts USING gin(lower(username) gin_trgm_ops);
       CREATE INDEX IF NOT EXISTS accounts_display_trgm ON accounts USING gin(lower(display_name) gin_trgm_ops);`).catch(()=>{});
+    await db.query(`CREATE INDEX IF NOT EXISTS idx_node_reports_node_tested ON node_reports(node_id, tested_at DESC)`).catch(()=>{});
     await db.query(`UPDATE sources SET node_count=cardinality(fingerprints) WHERE node_count<>cardinality(fingerprints)`);
     await db.query(`UPDATE sources SET exit_countries=coalesce((
       SELECT array_agg(DISTINCT upper(e.value->>'country') ORDER BY upper(e.value->>'country'))
@@ -1262,107 +1328,158 @@ export async function startServer(options={}) {
     const cacheKey=key('src-details',epoch,id,version,page,countries.join(',') || 'all',scope);
     const cached=await cache.get(cacheKey).catch(()=>null);
     if (cached) return JSON.parse(cached);
-    const start=page*detailPageSize+1;
-    const end=start+detailPageSize-1;
-    const {rows:[source]}=await db.query(`WITH scoped AS (
-        SELECT s.*,
-          CASE WHEN $4::text[] IS NULL THEN s.fingerprints
-          ELSE ARRAY(
-            SELECT k FROM unnest(s.fingerprints) WITH ORDINALITY AS u(k, ord)
-            WHERE s.exit_regions ? k AND s.exit_regions->k->>'country' = ANY($4::text[])
-            ORDER BY ord
-          ) END AS filtered_nodes
+    if (inFlightDetails.has(cacheKey)) return inFlightDetails.get(cacheKey);
+    const computePromise=(async()=>{
+      const start=page*detailPageSize+1;
+      const end=start+detailPageSize-1;
+      const {rows:[cardRow]}=await db.query(`SELECT ${cardColumns},
+          (s.is_private AND ($2::bigint IS NULL OR s.owner_id<>$2)) AS shared_with_me
         FROM sources s JOIN accounts a ON a.id=s.owner_id
-        WHERE s.id=$1 AND (s.enabled OR ($5::bigint IS NOT NULL AND s.owner_id=$5)) AND a.enabled
-          AND (NOT s.is_private OR ($5::bigint IS NOT NULL AND (s.owner_id=$5 OR EXISTS(
-            SELECT 1 FROM source_shares sh WHERE sh.source_id=s.id AND sh.account_id=$5))))
-      )
-      SELECT ${cardColumns.replace(/\bs\./g,'s.')},
-        (s.is_private AND ($5::bigint IS NULL OR s.owner_id<>$5)) AS shared_with_me,
-        cardinality(s.filtered_nodes)::int AS filtered_node_count,
-        CASE WHEN s.provider_version=s.version THEN
-          (SELECT jsonb_object_agg(k,s.provider_nodes->k) FROM unnest(s.filtered_nodes[$2:$3]) AS keys(k)
-           WHERE s.provider_nodes ? k) END AS provider_nodes,
-        (SELECT jsonb_object_agg(k,s.exit_regions->k) FROM unnest(s.filtered_nodes[$2:$3]) AS keys(k) WHERE s.exit_regions ? k) AS exit_regions,
-        s.filtered_nodes[$2:$3] AS nodes
-      FROM scoped s JOIN accounts a ON a.id=s.owner_id`,
-      [id,start,end,countries.length ? countries : null,viewerId]);
-    if (!source) throw new HttpError(404,'来源已下架或不存在');
-    if (source.version!==version) throw new HttpError(409,'来源已更新，请重新打开详情');
-    const {nodes,provider_nodes,exit_regions,filtered_node_count,...card}=source;
-    const safeNodes=Array.isArray(nodes) ? nodes : [];
-    const reports=db.query(`SELECT country,count(*)::int AS reporters,
-        coalesce(sum(passed),0)::int AS passed,coalesce(sum(failed),0)::int AS failed,
-        date_trunc('day',max(tested_at) AT TIME ZONE 'UTC')::date::text AS last_day
-      FROM usage_reports WHERE source_id=$1 AND source_version=$2 AND account_id<>(SELECT owner_id FROM sources WHERE id=$1) AND tested_at>now()-interval '${testWindow} days'
-      GROUP BY country ORDER BY reporters DESC`,[id,version]);
-    const metrics=safeNodes.length ? db.query(`SELECT
-        nr.node_id AS id,
-        count(*)::int AS total,
-        count(*) FILTER (WHERE nr.outcome='pass')::int AS passed,
-        round(avg(nr.delay) FILTER (WHERE nr.outcome='pass' AND nr.delay IS NOT NULL))::int AS delay,
-        (array_agg(nr.exit_country ORDER BY nr.tested_at DESC) FILTER (WHERE nr.exit_country IS NOT NULL))[1] AS "exitCountry",
-        (array_agg(nr.ip_quality ORDER BY nr.tested_at DESC) FILTER (WHERE nr.ip_quality IS NOT NULL))[1] AS "ipQuality",
-        (array_agg(nr.tested_at ORDER BY nr.tested_at DESC) FILTER (WHERE nr.exit_country IS NOT NULL OR nr.ip_quality IS NOT NULL))[1] AS "exitAt"
-      FROM node_reports nr
-      WHERE nr.node_id = ANY($1::text[]) AND nr.account_id <> $2 AND nr.tested_at > now() - interval '${testWindow} days'
-      GROUP BY nr.node_id`,[safeNodes,card.owner_id]) : Promise.resolve({rows:[]});
-    const latest=db.query(`SELECT passed,failed,tested_at,
-        (SELECT round(avg((elem.value->>'delay')::int))::int FROM jsonb_each(node_results) elem
-         WHERE elem.value->>'outcome'='pass' AND elem.value->>'delay' ~ '^\\d+$') AS "avgDelay"
-      FROM usage_reports WHERE source_id=$1 AND source_version=$2 AND account_id<>(SELECT owner_id FROM sources WHERE id=$1) AND tested_at>now()-interval '${testWindow} days'
-      ORDER BY tested_at DESC LIMIT 1`,[id,version]);
-    const retest=db.query(`SELECT passed,failed,tested_at,country,
-      (SELECT round(avg((elem.value->>'delay')::int))::int FROM jsonb_each(node_results) elem
-       WHERE elem.value->>'outcome'='pass' AND elem.value->>'delay' ~ '^\\d+$') AS "avgDelay",
-      ${safeNodes.length ? `(SELECT jsonb_object_agg(k,node_results->k) FROM unnest($4::text[]) AS keys(k) WHERE node_results ? k)` : `'{}'::jsonb`} AS nodes
-      FROM usage_reports WHERE source_id=$1 AND source_version=$2 AND account_id=$3
-        AND tested_at>now()-interval '${testWindow} days'`,safeNodes.length ? [id,version,card.owner_id,safeNodes] : [id,version,card.owner_id]);
-    const [{rows:regions},{rows:observations},{rows:latestRows},{rows:[providerRetest]}]=await Promise.all([reports,metrics,latest,retest]);
-    const {nodes:retestedNodes,...retestSummary}=providerRetest ?? {};
-    const usersByNode=new Map(observations.map(item=>[item.id,item]));
-    const mergedExitFor=(nodeId)=>{
-      const saved=exit_regions?.[nodeId] ?? null;
-      const obs=usersByNode.get(nodeId);
-      if (!obs || (!obs.exitCountry && !obs.ipQuality)) return saved;
-      if (!saved) {
-        return {
-          ...(obs.exitCountry ? {country:obs.exitCountry} : {}),
-          ...(obs.ipQuality ? {quality:obs.ipQuality} : {}),
-          ...(obs.exitAt ? {verifiedAt:new Date(obs.exitAt).toISOString()} : {}),
-          method:'community-egress'
-        };
+        WHERE s.id=$1 AND (s.enabled OR ($2::bigint IS NOT NULL AND s.owner_id=$2)) AND a.enabled
+          AND (NOT s.is_private OR ($2::bigint IS NOT NULL AND (s.owner_id=$2 OR EXISTS(
+            SELECT 1 FROM source_shares sh WHERE sh.source_id=s.id AND sh.account_id=$2))))`,
+        [id,viewerId]);
+      if (!cardRow) throw new HttpError(404,'来源已下架或不存在');
+      if (cardRow.version!==version) throw new HttpError(409,'来源已更新，请重新打开详情');
+
+      let safeNodes=[];
+      let filtered_node_count=cardRow.node_count;
+      let provider_nodes=null;
+      let exit_regions=null;
+      if (!countries.length) {
+        const {rows:[sliceRow]}=await db.query(
+          `SELECT cardinality(fingerprints)::int AS total, fingerprints[$2:$3] AS nodes
+           FROM sources WHERE id=$1 AND version=$4`,
+          [id,start,end,version]
+        );
+        if (!sliceRow) throw new HttpError(409,'来源已更新，请重新打开详情');
+        filtered_node_count=sliceRow.total;
+        safeNodes=Array.isArray(sliceRow.nodes) ? sliceRow.nodes : [];
+        if (safeNodes.length) {
+          const {rows:[metaJson]}=await db.query(
+            `SELECT
+              CASE WHEN provider_version=version THEN
+                (SELECT jsonb_object_agg(k,provider_nodes->k) FROM unnest($2::text[]) AS keys(k) WHERE provider_nodes ? k)
+              END AS provider_nodes,
+              (SELECT jsonb_object_agg(k,exit_regions->k) FROM unnest($2::text[]) AS keys(k) WHERE exit_regions ? k) AS exit_regions
+             FROM sources WHERE id=$1`,
+            [id,safeNodes]
+          );
+          provider_nodes=metaJson?.provider_nodes ?? null;
+          exit_regions=metaJson?.exit_regions ?? null;
+        }
+      } else {
+        const {rows:[fpRow]}=await db.query(
+          `SELECT fingerprints, exit_regions FROM sources WHERE id=$1 AND version=$2`,
+          [id,version]
+        );
+        if (!fpRow) throw new HttpError(409,'来源已更新，请重新打开详情');
+        const allFps=Array.isArray(fpRow.fingerprints) ? fpRow.fingerprints : [];
+        const allExits=(fpRow.exit_regions && typeof fpRow.exit_regions==='object') ? fpRow.exit_regions : {};
+        const allowedSet=new Set(countries);
+        const matched=allFps.filter(k=>{
+          const c=allExits[k]?.country;
+          return typeof c==='string' && allowedSet.has(c.toUpperCase());
+        });
+        filtered_node_count=matched.length;
+        safeNodes=matched.slice(start-1,end);
+        if (safeNodes.length) {
+          exit_regions={};
+          for (const k of safeNodes) {
+            if (Object.hasOwn(allExits,k)) exit_regions[k]=allExits[k];
+          }
+          const {rows:[metaJson]}=await db.query(
+            `SELECT CASE WHEN provider_version=version THEN
+               (SELECT jsonb_object_agg(k,provider_nodes->k) FROM unnest($2::text[]) AS keys(k) WHERE provider_nodes ? k)
+             END AS provider_nodes FROM sources WHERE id=$1`,
+            [id,safeNodes]
+          );
+          provider_nodes=metaJson?.provider_nodes ?? null;
+        }
       }
-      const savedTime=saved.verifiedAt ? Date.parse(saved.verifiedAt) : 0;
-      const obsTime=obs.exitAt ? new Date(obs.exitAt).getTime() : 0;
-      const fresher=obsTime>savedTime;
-      const nextCountry=(fresher && obs.exitCountry) ? obs.exitCountry : (saved.country || obs.exitCountry || null);
-      const nextQuality=(fresher && obs.ipQuality) ? obs.ipQuality : (saved.quality || obs.ipQuality || null);
-      return {
-        ...saved,
-        ...(nextCountry ? {country:nextCountry} : {}),
-        ...(nextQuality ? {quality:nextQuality} : {}),
-        ...(fresher && obs.exitAt ? {verifiedAt:new Date(obs.exitAt).toISOString()} : {})
+      const card=cardRow;
+      const reports=db.query(`SELECT country,count(*)::int AS reporters,
+          coalesce(sum(passed),0)::int AS passed,coalesce(sum(failed),0)::int AS failed,
+          date_trunc('day',max(tested_at) AT TIME ZONE 'UTC')::date::text AS last_day
+        FROM usage_reports WHERE source_id=$1 AND source_version=$2 AND account_id<>(SELECT owner_id FROM sources WHERE id=$1) AND tested_at>now()-interval '${testWindow} days'
+        GROUP BY country ORDER BY reporters DESC`,[id,version]);
+      const metrics=safeNodes.length ? db.query(`SELECT
+          nr.node_id AS id,
+          count(*)::int AS total,
+          count(*) FILTER (WHERE nr.outcome='pass')::int AS passed,
+          round(avg(nr.delay) FILTER (WHERE nr.outcome='pass' AND nr.delay IS NOT NULL))::int AS delay,
+          (array_agg(nr.exit_country ORDER BY nr.tested_at DESC) FILTER (WHERE nr.exit_country IS NOT NULL))[1] AS "exitCountry",
+          (array_agg(nr.ip_quality ORDER BY nr.tested_at DESC) FILTER (WHERE nr.ip_quality IS NOT NULL))[1] AS "ipQuality",
+          (array_agg(nr.tested_at ORDER BY nr.tested_at DESC) FILTER (WHERE nr.exit_country IS NOT NULL OR nr.ip_quality IS NOT NULL))[1] AS "exitAt"
+        FROM node_reports nr
+        WHERE nr.node_id = ANY($1::text[]) AND nr.account_id <> $2 AND nr.tested_at > now() - interval '${testWindow} days'
+        GROUP BY nr.node_id`,[safeNodes,card.owner_id]) : Promise.resolve({rows:[]});
+      const latest=db.query(`SELECT passed,failed,tested_at,
+          (SELECT round(avg((elem.value->>'delay')::int))::int FROM jsonb_each(node_results) elem
+           WHERE elem.value->>'outcome'='pass' AND elem.value->>'delay' ~ '^\\d+$') AS "avgDelay"
+        FROM usage_reports WHERE source_id=$1 AND source_version=$2 AND account_id<>(SELECT owner_id FROM sources WHERE id=$1) AND tested_at>now()-interval '${testWindow} days'
+        ORDER BY tested_at DESC LIMIT 1`,[id,version]);
+      const retest=db.query(`SELECT passed,failed,tested_at,country,
+        (SELECT round(avg((elem.value->>'delay')::int))::int FROM jsonb_each(node_results) elem
+         WHERE elem.value->>'outcome'='pass' AND elem.value->>'delay' ~ '^\\d+$') AS "avgDelay",
+        ${safeNodes.length ? `(SELECT jsonb_object_agg(k,node_results->k) FROM unnest($4::text[]) AS keys(k) WHERE node_results ? k)` : `'{}'::jsonb`} AS nodes
+        FROM usage_reports WHERE source_id=$1 AND source_version=$2 AND account_id=$3
+          AND tested_at>now()-interval '${testWindow} days'`,safeNodes.length ? [id,version,card.owner_id,safeNodes] : [id,version,card.owner_id]);
+      const [{rows:regions},{rows:observations},{rows:latestRows},{rows:[providerRetest]}]=await Promise.all([reports,metrics,latest,retest]);
+      const {nodes:retestedNodes,...retestSummary}=providerRetest ?? {};
+      const usersByNode=new Map(observations.map(item=>[item.id,item]));
+      const mergedExitFor=(nodeId)=>{
+        const saved=exit_regions?.[nodeId] ?? null;
+        const obs=usersByNode.get(nodeId);
+        if (!obs || (!obs.exitCountry && !obs.ipQuality)) return saved;
+        if (!saved) {
+          return {
+            ...(obs.exitCountry ? {country:obs.exitCountry} : {}),
+            ...(obs.ipQuality ? {quality:obs.ipQuality} : {}),
+            ...(obs.exitAt ? {verifiedAt:new Date(obs.exitAt).toISOString()} : {}),
+            method:'community-egress'
+          };
+        }
+        const savedTime=saved.verifiedAt ? Date.parse(saved.verifiedAt) : 0;
+        const obsTime=obs.exitAt ? new Date(obs.exitAt).getTime() : 0;
+        const fresher=obsTime>savedTime;
+        const nextCountry=(fresher && obs.exitCountry) ? obs.exitCountry : (saved.country || obs.exitCountry || null);
+        const nextQuality=(fresher && obs.ipQuality) ? obs.ipQuality : (saved.quality || obs.ipQuality || null);
+        return {
+          ...saved,
+          ...(nextCountry ? {country:nextCountry} : {}),
+          ...(nextQuality ? {quality:nextQuality} : {}),
+          ...(fresher && obs.exitAt ? {verifiedAt:new Date(obs.exitAt).toISOString()} : {})
+        };
       };
-    };
-    const payload={...card,filteredNodeCount:filtered_node_count ?? card.node_count,regions,latestReport:latestRows[0] ?? null,providerRetest:providerRetest ? retestSummary : null,sampleLimit:detailReporterLimit,nodes:safeNodes.map(nodeId=>{
-      const obs=usersByNode.get(nodeId);
-      return {
-        id:nodeId,provider:provider_nodes?.[nodeId] ?? null,providerRetest:retestedNodes?.[nodeId] ?? null,
-        usage:obs ? {id:obs.id,total:obs.total,passed:obs.passed,delay:obs.delay} : null,
-        exitRegion:mergedExitFor(nodeId)
-      };
-    })};
-    await cache.set(cacheKey,JSON.stringify(payload),{EX:15}).catch(()=>{});
-    return payload;
+      const payload={...card,filteredNodeCount:filtered_node_count ?? card.node_count,regions,latestReport:latestRows[0] ?? null,providerRetest:providerRetest ? retestSummary : null,sampleLimit:detailReporterLimit,nodes:safeNodes.map(nodeId=>{
+        const obs=usersByNode.get(nodeId);
+        return {
+          id:nodeId,provider:provider_nodes?.[nodeId] ?? null,providerRetest:retestedNodes?.[nodeId] ?? null,
+          usage:obs ? {id:obs.id,total:obs.total,passed:obs.passed,delay:obs.delay} : null,
+          exitRegion:mergedExitFor(nodeId)
+        };
+      })};
+      await cache.set(cacheKey,JSON.stringify(payload),{EX:120}).catch(()=>{});
+      return payload;
+    })();
+    inFlightDetails.set(cacheKey,computePromise);
+    try {
+      return await computePromise;
+    } finally {
+      inFlightDetails.delete(cacheKey);
+    }
   }
 
-  async function refreshSource(source, user, { force=false, background=false }={}) {
+  async function refreshSource(source, user, { force=false, background=false, timeoutMs=20000 }={}) {
     if (source.kind==='list') throw new HttpError(409,'此来源为上传的节点列表，由提供者发布新版');
-    if (!force && Date.now()-new Date(source.fetched_at).getTime() < tenMinutes) {
-      throw new HttpError(429,'距离上次拉取未满 10 分钟');
+    if (!force && Date.now()-new Date(source.fetched_at).getTime() < refreshCooldownMs) {
+      throw new HttpError(429,'距离上次拉取未满 2 小时，已保留上次节点');
     }
-    if (!background && refreshing>=2) throw new HttpError(429,'服务器已有拉取任务，请稍后再试');
+    if (!force && source.last_refresh_error && source.next_refresh_at && Date.now() < new Date(source.next_refresh_at).getTime()) {
+      throw new HttpError(429,'该来源近期拉取异常，暂处于冷却期，已保留上次节点');
+    }
+    if (refreshing>=8 || (!background && refreshing>=4)) throw new HttpError(429,'服务器拉取任务繁忙，请稍后再试');
     if (user && !force) await throttle(['refresh',user.id],10,600);
     const refreshId=randomUUID();
     const claim=force
@@ -1370,14 +1487,15 @@ export async function startServer(options={}) {
          WHERE id=$1 AND (refresh_started_at IS NULL OR refresh_started_at<=now()-interval '60 seconds')
          AND version=$3 AND enabled AND takedown_at IS NULL`,[source.id,refreshId,source.version])
       : await db.query(`UPDATE sources SET refresh_started_at=now(),refresh_id=$2
-         WHERE id=$1 AND fetched_at<=now()-interval '10 minutes'
+         WHERE id=$1 AND fetched_at<=now()-($4::bigint * interval '1 millisecond')
+          AND (coalesce(last_refresh_error,'')='' OR next_refresh_at IS NULL OR next_refresh_at<=now())
           AND (refresh_started_at IS NULL OR refresh_started_at<=now()-interval '60 seconds')
-          AND version=$3 AND enabled AND takedown_at IS NULL`,[source.id,refreshId,source.version]);
-    if (!claim.rowCount) throw new HttpError(429,'这个来源刚刚拉取过或正在拉取');
+          AND version=$3 AND enabled AND takedown_at IS NULL`,[source.id,refreshId,source.version,refreshCooldownMs]);
+    if (!claim.rowCount) throw new HttpError(429,'这个来源 2 小时内已拉取过或正在拉取');
     refreshing++;
     try {
       const upstreamUrl=unpackSourceUrl(source.upstream_url);
-      const fetched=await fetchSource(upstreamUrl);
+      const fetched=await fetchSource(upstreamUrl,{timeoutMs});
       const {nodes}=normalizeNodes(typeof fetched==='string' ? fetched : fetched.body,{keywords:source.filter_keywords,allowEmpty:true});
       const canonical=JSON.stringify(nodes);
       const plainPacked=await zip(canonical);
@@ -1404,11 +1522,13 @@ export async function startServer(options={}) {
       await invalidate();
       return rows[0];
     } catch (error) {
-      // The last good body stays available. Keep a short cooldown on transient upstream failures.
+      // The last good body stays available. Apply stronger backoff for permanent upstream errors.
       const errMsg=String(error?.message || '拉取失败').slice(0,200);
-      await db.query(`UPDATE sources SET refresh_id=NULL,last_refresh_error=$3,
-        next_refresh_at=CASE WHEN kind='url' THEN now()+interval '30 minutes' ELSE next_refresh_at END
-        WHERE id=$1 AND refresh_id=$2`,[source.id,refreshId,errMsg]);
+      const isPermanent=/HTTP (403|404|410|422)|超过 16 MiB|无法解析|公网 HTTPS|跳转次数过多/i.test(errMsg);
+      const backoffHours=isPermanent ? 8 : 2;
+      await db.query(`UPDATE sources SET refresh_id=NULL,refresh_started_at=NULL,last_refresh_error=$3,
+        next_refresh_at=CASE WHEN kind='url' THEN now()+($4::int * interval '1 hour') ELSE next_refresh_at END
+        WHERE id=$1 AND refresh_id=$2`,[source.id,refreshId,errMsg,backoffHours]);
       throw error;
     } finally { refreshing--; }
   }
@@ -1430,16 +1550,16 @@ export async function startServer(options={}) {
     let refreshed=0, failed=0, cleanedReports=0;
     try {
       // 仅拉取 7 天内仍被任意订阅使用的活跃 URL 来源；超过 7 天无人更新/拉取的来源自动休眠
-      const {rows:due}=await db.query(`SELECT s.id,s.owner_id,s.version,s.enabled,s.kind,s.upstream_url,s.fetched_at,s.filter_keywords
+      const {rows:due}=await db.query(`SELECT s.id,s.owner_id,s.version,s.enabled,s.kind,s.upstream_url,s.fetched_at,s.filter_keywords,s.last_refresh_error,s.next_refresh_at
         FROM sources s JOIN accounts a ON a.id=s.owner_id
         WHERE s.kind='url' AND s.enabled AND a.enabled AND s.takedown_at IS NULL
           AND (s.next_refresh_at IS NULL OR s.next_refresh_at<=now())
-          AND s.fetched_at<=now()-interval '10 minutes'
+          AND s.fetched_at<=now()-($1::bigint * interval '1 millisecond')
           AND EXISTS (SELECT 1 FROM subscriptions sub WHERE sub.source_ids @> ARRAY[s.id] AND sub.last_pulled_at > now() - interval '7 days')
-        ORDER BY coalesce(s.next_refresh_at, s.fetched_at) ASC LIMIT 3`);
+        ORDER BY coalesce(s.next_refresh_at, s.fetched_at) ASC LIMIT 3`,[refreshCooldownMs]);
       for (const src of due) {
         try {
-          await refreshSource(src,null,{force:true,background:true});
+          await refreshSource(src,null,{force:false,background:true});
           refreshed++;
         } catch {
           failed++;
@@ -1619,6 +1739,10 @@ export async function startServer(options={}) {
     const url=new URL(req.url,'http://localhost');
     const method=req.method;
     const path=url.pathname;
+    if (serveWeb && method==='GET' && ['/app/','/web','/web/'].includes(path)) {
+      res.writeHead(302,{Location:'/app','Cache-Control':'no-store'});
+      return res.end();
+    }
     if ((serveWeb || path==='/portal.css') && method==='GET' && Object.hasOwn(webFiles,path)) {
       const [file,contentType]=webFiles[path];
       const fileUrl=new URL('../ui/'+file,import.meta.url);
@@ -2202,6 +2326,7 @@ export async function startServer(options={}) {
     }
     const sourceMatch=path.match(/^\/api\/sources\/([a-f0-9-]+)(?:\/(nodes|details|refresh|reports|edit|shares)(?:\/([1-9]\d{0,17}))?)?$/);
     if ((path==='/api/sources' && method==='POST') || (sourceMatch && uuid.test(sourceMatch[1]) && !sourceMatch[2] && method==='PUT')) {
+      if (isWebClient(req)) throw new HttpError(403,'发布或编辑来源请使用桌面客户端完成本机实测后上传');
       await throttle(['publish',user.id],15,600);
       const existing=sourceMatch ? await sourceRow(sourceMatch[1],true,true) : null;
       if (existing && existing.owner_id!==user.id) throw new HttpError(403,'只有提供者可以更新来源');
@@ -2319,6 +2444,7 @@ export async function startServer(options={}) {
         });
       }
       if (method==='PATCH' && !action) {
+        if (isWebClient(req)) throw new HttpError(403,'管理已发布来源请使用桌面客户端');
         const input=await bodyOf(req);
         const {rows:[existing]}=await db.query(`SELECT id,owner_id,version,title,max_users,enabled,is_private,takedown_at
           FROM sources WHERE id=$1`,[id]);
@@ -2336,12 +2462,16 @@ export async function startServer(options={}) {
         return send(res,200,updated);
       }
       if (method==='DELETE' && !action) {
+        if (isWebClient(req)) throw new HttpError(403,'管理已发布来源请使用桌面客户端');
         const result=await db.query('DELETE FROM sources WHERE id=$1 AND owner_id=$2',[id,user.id]);
         if (!result.rowCount) throw new HttpError(404,'来源不存在或不属于你');
         await invalidate();
         return send(res,204);
       }
-      if (method==='GET' && action==='details') return send(res,200,await sourceDetails(id,url,user.id));
+      if (method==='GET' && action==='details') {
+        const detailsPayload=await sourceDetails(id,url,user.id);
+        return send(res,200,isWebClient(req) ? stripExitQualityFromDetails(detailsPayload) : detailsPayload);
+      }
       if (method==='GET' && action==='nodes') {
         const previous=(req.headers['if-none-match'] ?? '').match(/^"([a-f0-9-]+)-(\d{1,10})"$/);
         const knownVersion=previous?.[1]===id ? Number(previous[2]) : null;
@@ -2509,6 +2639,23 @@ export async function startServer(options={}) {
         return send(res,id ? 200:201,{...row,...profile});
       }
     }
+    if (path==='/api/proxy-groups/preview' && method==='POST') {
+      await throttle(['preview-groups',user.id],30,60);
+      const input=await bodyOf(req);
+      let rawYaml='';
+      if (typeof input.subscriptionId==='string' && uuid.test(input.subscriptionId)) {
+        const {rows:[record]}=await db.query('SELECT * FROM subscriptions WHERE id=$1 AND owner_id=$2',[input.subscriptionId,user.id]);
+        if (!record) throw new HttpError(404,'订阅不存在');
+        const state=await compositionState(record,true,'clash');
+        const bodyBuf=typeof state.body==='string' ? Buffer.from(state.body,'base64') : state.body;
+        rawYaml=(await unzip(bodyBuf)).toString('utf8');
+      } else if (typeof input.yaml==='string' && input.yaml.trim()) {
+        rawYaml=input.yaml;
+      } else {
+        throw new HttpError(422,'缺少可预览的策略组配置');
+      }
+      return send(res,200,parseProxyGroupsFromYaml(rawYaml));
+    }
     const previewYaml=path==='/api/compositions/yaml' && method==='POST';
     const subMatch=path.match(/^\/api\/subscriptions(?:\/([a-f0-9-]+)(?:\/(selection|yaml|rotate|refresh))?)?$/);
     if (previewYaml) await throttle(['preview-yaml',user.id],20,60);
@@ -2532,27 +2679,66 @@ export async function startServer(options={}) {
         if (!record) throw new HttpError(404,'订阅不存在');
         await db.query('UPDATE subscriptions SET last_pulled_at=now() WHERE id=$1',[id]);
         const {rows:urlSources}=await db.query(
-          `SELECT s.id,s.owner_id,s.version,s.enabled,s.kind,s.upstream_url,s.fetched_at,s.filter_keywords
+          `SELECT s.id,s.owner_id,s.version,s.enabled,s.kind,s.upstream_url,s.fetched_at,s.filter_keywords,s.last_refresh_error,s.next_refresh_at
            FROM sources s JOIN accounts a ON a.id=s.owner_id
            WHERE s.id=ANY($1::uuid[]) AND s.kind='url' AND s.enabled AND a.enabled AND s.takedown_at IS NULL`,
           [record.source_ids]
         );
-        let refreshed=0, skipped=0, failed=0;
+        let refreshed=0, skipped=0, failed=0, timedOut=false, completedCount=0;
         const errors=[];
+        const nowMs=Date.now();
+        const eligible=[];
         for (const src of urlSources) {
-          if (Date.now()-new Date(src.fetched_at).getTime() < tenMinutes) {
+          const coolHit=nowMs-new Date(src.fetched_at).getTime() < refreshCooldownMs;
+          const errBackoff=Boolean(src.last_refresh_error && src.next_refresh_at && nowMs < new Date(src.next_refresh_at).getTime());
+          if (coolHit || errBackoff) {
             skipped++;
             continue;
           }
-          try {
-            await refreshSource(src,user);
-            refreshed++;
-          } catch (error) {
-            if (error?.status===429) skipped++;
-            else {
-              failed++;
-              errors.push(error?.message || '拉取失败');
-            }
+          eligible.push(src);
+        }
+        if (eligible.length) {
+          const deadline=Date.now()+refreshBatchDeadlineMs;
+          let cursor=0;
+          const workerCount=Math.min(4,eligible.length);
+          const poolTask=(async()=>{
+            await Promise.all(Array.from({length:workerCount},async()=>{
+              while (true) {
+                const idx=cursor++;
+                if (idx>=eligible.length || timedOut) return;
+                const remaining=deadline-Date.now();
+                if (remaining<=50) {
+                  timedOut=true;
+                  return;
+                }
+                const src=eligible[idx];
+                try {
+                  await refreshSource(src,user,{background:true,timeoutMs:Math.min(20000,remaining)});
+                  if (!timedOut) refreshed++;
+                } catch (error) {
+                  if (!timedOut) {
+                    if (error?.status===429) skipped++;
+                    else {
+                      failed++;
+                      errors.push(error?.message || '拉取失败');
+                    }
+                  }
+                } finally {
+                  completedCount++;
+                }
+              }
+            }));
+          })();
+          let timer;
+          const timeoutTask=new Promise(resolve=>{
+            timer=setTimeout(()=>resolve('timeout'),refreshBatchDeadlineMs);
+          });
+          const outcome=await Promise.race([poolTask.then(()=>'done'),timeoutTask]);
+          clearTimeout(timer);
+          if (outcome==='timeout') {
+            timedOut=true;
+            skipped+=Math.max(0,eligible.length-completedCount);
+            poolTask.catch(()=>{});
           }
         }
         const {rows:[latestSub]}=await db.query('SELECT * FROM subscriptions WHERE id=$1 AND owner_id=$2',[id,user.id]);
@@ -2561,7 +2747,7 @@ export async function startServer(options={}) {
         const {rows:[freshSub]}=await db.query('SELECT * FROM subscriptions WHERE id=$1 AND owner_id=$2',[id,user.id]);
         const selection=await compositionState(freshSub);
         return send(res,200,{
-          refreshed,skipped,failed,errors:errors.slice(0,3),
+          refreshed,skipped,failed,timedOut,errors:errors.slice(0,3),
           prunedCount:rebased.prunedCount || 0,
           updatedCount:rebased.updatedCount || 0,
           selection,
@@ -2610,9 +2796,16 @@ export async function startServer(options={}) {
         return send(res,204);
       }
       if ((method==='POST' && !id) || (method==='PUT' && id)) {
+        if (!previewYaml && method==='POST' && !id && isWebClient(req)) {
+          const {rows:[cnt]}=await db.query('SELECT count(*)::int AS total FROM subscriptions WHERE owner_id=$1',[user.id]);
+          if (Number(cnt?.total || 0)>=3) {
+            throw new HttpError(403,'网页版最多支持创建 3 条订阅，请删除旧订阅或下载桌面客户端解除限制');
+          }
+        }
         const input=await bodyOf(req);
         const title=previewYaml ? null : text(input.title,80,'组合名称');
         if (!Array.isArray(input.sources) || !input.sources.length) throw new HttpError(422,'请选择来源和需要导出的节点');
+        if (input.sources.length > maxCompositionSources) throw new HttpError(422,`单条订阅最多组合 ${maxCompositionSources} 个来源，请精简来源数量`);
         const validId=key=>typeof key==='string' && /^[a-f0-9]{64}$/.test(key);
         const validateIds=ids=>{
           if (!Array.isArray(ids) || !ids.every(validId) || new Set(ids).size!==ids.length) throw new HttpError(422,'节点选择无效');
@@ -2705,8 +2898,12 @@ export async function startServer(options={}) {
           }
           if (global.size) throw new HttpError(422,'请选择有效来源中的节点');
           if (!selections.length) throw new HttpError(422,'请选择有效来源中的节点');
+          const resolvedForLimit=resolveSelections(selections,currentForRebase).nodes;
+          if (resolvedForLimit.length > maxCompositionNodes) {
+            throw new HttpError(422,`单条订阅最多导出 ${maxCompositionNodes} 个节点（当前已选 ${resolvedForLimit.length} 个），请精简节点以避免客户端卡顿`);
+          }
           if (previewYaml) {
-            const yaml=renderProfile(resolveSelections(selections,currentForRebase).nodes,profile);
+            const yaml=renderProfile(resolvedForLimit,profile);
             await client.query('COMMIT');
             const raw=Buffer.from(yaml,'utf8');
             if (raw.length>=1024 && acceptsGzip(req)) {

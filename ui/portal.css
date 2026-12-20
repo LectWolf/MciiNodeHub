@@ -196,6 +196,16 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
   transition: color 0.15s ease, background-color 0.15s ease;
 }
 .portal-nav-link:hover { color: var(--ink); background: var(--surface-alt); }
+.portal-nav-cta {
+  color: var(--accent);
+  background: var(--tint);
+  border: 1px solid var(--tint-line);
+  font-weight: 600;
+}
+.portal-nav-cta:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
 
 /* Pixel-perfect centered icon buttons & theme dropdown */
 .icon-slot, .menu-icon, .menu-check, .cta-icon, .search-icon {

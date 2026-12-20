@@ -241,9 +241,10 @@ export function oauthRoutes({db,cache,key,throttle,accountFor,issueSession,origi
       if (owner?.is_admin) throw new HttpError(403,'管理员入口使用账号密码');
       const launch=secret(), poll=secret(), code=String(randomInt(100000,1000000));
       const resultKey=redisKey('result',poll);
+      const webReturn=input.webReturn===true;
       const callback=creds[input.provider]?.callbackUrl || (origin()+'/api/auth/oauth/'+input.provider+'/callback');
       await cache.multi()
-        .set(redisKey('launch',launch),JSON.stringify({provider:input.provider,code,resultKey,ownerId:owner?.id,callback}),{EX:lifetime})
+        .set(redisKey('launch',launch),JSON.stringify({provider:input.provider,code,resultKey,ownerId:owner?.id,callback,webReturn}),{EX:lifetime})
         .set(resultKey,JSON.stringify({status:'pending',ownerId:owner?.id}),{EX:lifetime})
         .exec();
       return send(res,200,{poll,code,expiresIn:lifetime,url:origin()+'/api/auth/oauth/browser/'+launch});
@@ -274,7 +275,7 @@ export function oauthRoutes({db,cache,key,throttle,accountFor,issueSession,origi
       if (!await take(slot,raw)) return expire(res);
       const state=secret(), nonce=secret(), verifier=secret();
       await cache.set(redisKey('state',state),JSON.stringify({
-        provider:draft.provider,nonce:digest(nonce),verifier,callback:draft.callback,resultKey:draft.resultKey,ownerId:draft.ownerId
+        provider:draft.provider,nonce:digest(nonce),verifier,callback:draft.callback,resultKey:draft.resultKey,ownerId:draft.ownerId,webReturn:Boolean(draft.webReturn)
       }),{EX:lifetime});
       const authorization=new URL(provider.authorize);
       authorization.search=new URLSearchParams({
@@ -306,6 +307,13 @@ export function oauthRoutes({db,cache,key,throttle,accountFor,issueSession,origi
       const stored=await cache.set(draft.resultKey,JSON.stringify(result),{XX:true,EX:120});
       if (!stored) return expire(res);
       const cookie=`mcii_oauth_${state}=; HttpOnly; SameSite=Lax; Path=${url.pathname}; Max-Age=0${draft.callback.startsWith('https:') ? '; Secure' : ''}`;
+      if (draft.webReturn) {
+        const location=result.error
+          ? `/app?oauth_error=${encodeURIComponent(result.error)}`
+          : '/app?oauth_done=1';
+        res.writeHead(302,{Location:location,'Set-Cookie':cookie,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
+        return res.end();
+      }
       return browserPage(res,result.error ? 400 : 200,result.error ? '授权未能完成' : '授权成功，正在返回客户端',
         result.error ? `<p>${result.error}。请返回 MCII 客户端重试。</p>` : '<p>已完成身份授权，MCII 客户端将在数秒内自动接续登录或绑定。现在可以安全关闭此页面。</p>',
         cookie,result.error ? 'error' : 'ok');
