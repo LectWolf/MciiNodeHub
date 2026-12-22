@@ -114,6 +114,7 @@ CREATE INDEX IF NOT EXISTS email_codes_expiry ON email_codes(expires_at);
 
 ALTER TABLE sources ADD COLUMN IF NOT EXISTS next_refresh_at timestamptz;
 ALTER TABLE sources ADD COLUMN IF NOT EXISTS last_refresh_error text NOT NULL DEFAULT '';
+ALTER TABLE sources ADD COLUMN IF NOT EXISTS consecutive_refresh_failures integer NOT NULL DEFAULT 0;
 ALTER TABLE sources ADD COLUMN IF NOT EXISTS takedown_reason text;
 ALTER TABLE sources ADD COLUMN IF NOT EXISTS takedown_detail text NOT NULL DEFAULT '';
 ALTER TABLE sources ADD COLUMN IF NOT EXISTS takedown_at timestamptz;

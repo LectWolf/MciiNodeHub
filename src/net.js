@@ -69,7 +69,7 @@ async function resolvePublic(url, signal) {
   return candidates.find(({family})=>family===4) || candidates[0];
 }
 
-export async function fetchUpstream(value, { timeoutMs = 20000 } = {}) {
+export async function fetchUpstream(value, { timeoutMs = 20000, etag = null, lastModified = null } = {}) {
   let url=validatedUpstream(value);
   const effectiveTimeout=Math.min(60000,Math.max(2000,Number(timeoutMs) || 20000));
   const signal=AbortSignal.timeout(effectiveTimeout);
@@ -77,16 +77,32 @@ export async function fetchUpstream(value, { timeoutMs = 20000 } = {}) {
     for (let hop=0; hop<4; hop++) {
       const ip=await resolvePublic(url,signal);
       const reqFn=url.protocol==='http:' ? httpRequest : httpsRequest;
+      const headers={ 'User-Agent':'clash.meta', Accept:'text/plain, application/yaml, application/json' };
+      if (hop===0) {
+        if (typeof etag==='string' && etag.trim() && etag.length<=256) headers['If-None-Match']=etag.trim();
+        if (typeof lastModified==='string' && lastModified.trim() && lastModified.length<=128) headers['If-Modified-Since']=lastModified.trim();
+      }
       const result=await new Promise((resolve,reject) => {
         const req=reqFn(url,{
           signal, family:ip.family, agent:false,
           lookup:(_host,options,callback)=>options.all ? callback(null,[ip]) : callback(null,ip.address,ip.family),
-          headers:{ 'User-Agent':'clash.meta', Accept:'text/plain, application/yaml, application/json' }
+          headers
         }, response => {
           response.on('error',reject);
           const status=response.statusCode;
           if ([301,302,303,307,308].includes(status) && response.headers.location) {
             response.destroy(); resolve({ redirect:response.headers.location }); return;
+          }
+          if (status===304) {
+            response.destroy();
+            resolve({
+              notModified:true,
+              body:null,
+              etag:typeof response.headers.etag==='string' ? response.headers.etag.slice(0,256) : (etag || null),
+              lastModified:typeof response.headers['last-modified']==='string' ? response.headers['last-modified'].slice(0,128) : (lastModified || null),
+              quota:parseQuota(response.headers['subscription-userinfo'])
+            });
+            return;
           }
           if (status!==200) {
             response.destroy(); reject(new HttpError(502,`上游返回 HTTP ${status}`)); return;
@@ -101,7 +117,13 @@ export async function fetchUpstream(value, { timeoutMs = 20000 } = {}) {
             }
             buffers.push(chunk);
           });
-          response.on('end',()=>resolve({ body:Buffer.concat(buffers).toString('utf8'),quota:parseQuota(response.headers['subscription-userinfo']) }));
+          response.on('end',()=>resolve({
+            notModified:false,
+            body:Buffer.concat(buffers).toString('utf8'),
+            etag:typeof response.headers.etag==='string' ? response.headers.etag.slice(0,256) : null,
+            lastModified:typeof response.headers['last-modified']==='string' ? response.headers['last-modified'].slice(0,128) : null,
+            quota:parseQuota(response.headers['subscription-userinfo'])
+          }));
         });
         req.on('error',reject);
         req.end();

@@ -756,7 +756,14 @@ export async function startServer(options={}) {
   const officialProfileEtag=`"${hash(officialProfileJson).toString('hex').slice(0,20)}"`;
   let officialProfileGzip=null;
   const dummyHash=await bcrypt.hash(passwordBytes(tempToken()),10);
-  let refreshing=0;
+  let foregroundRefreshing=0;
+  let backgroundRefreshing=0;
+  let parseQueueTail=Promise.resolve();
+  function runParseSerial(task) {
+    const next=parseQueueTail.then(task,task);
+    parseQueueTail=next.catch(()=>{});
+    return next;
+  }
 
   const packSourceUrl=value=>value ? sealText(dataKey,PURPOSES.sourceUrl,value) : value;
   const unpackSourceUrl=value=>value ? unsealText(dataKey,PURPOSES.sourceUrl,value) : value;
@@ -1383,7 +1390,7 @@ export async function startServer(options={}) {
 
   async function sourceRow(id, includeNodes=false, allowDisabled=false, viewerId=null) {
     const cols=includeNodes ? ',s.provider_nodes,s.provider_version,s.exit_regions' : '';
-    const {rows}=await db.query(`SELECT s.id,s.owner_id,s.version,s.enabled,s.is_private,s.kind,s.upstream_url,s.fetched_at,s.filter_keywords,s.takedown_at${cols}
+    const {rows}=await db.query(`SELECT s.id,s.owner_id,s.version,s.enabled,s.is_private,s.kind,s.upstream_url,s.fetched_at,s.filter_keywords,s.takedown_at,s.consecutive_refresh_failures${cols}
       FROM sources s JOIN accounts a ON a.id=s.owner_id
       WHERE s.id=$1 AND ($2::boolean OR s.enabled) AND a.enabled
         AND ($3::bigint IS NULL OR NOT s.is_private OR s.owner_id=$3 OR EXISTS(
@@ -1668,7 +1675,9 @@ export async function startServer(options={}) {
     if (!force && source.last_refresh_error && source.next_refresh_at && Date.now() < new Date(source.next_refresh_at).getTime()) {
       throw new HttpError(429,'该来源近期拉取异常，暂处于冷却期，已保留上次节点');
     }
-    if (refreshing>=8 || (!background && refreshing>=4)) throw new HttpError(429,'服务器拉取任务繁忙，请稍后再试');
+    if ((!background && foregroundRefreshing>=4) || (background && backgroundRefreshing>=6)) {
+      throw new HttpError(429,'服务器拉取任务繁忙，请稍后再试');
+    }
     if (user && !force) await throttle(['refresh',user.id],10,600);
     const refreshId=randomUUID();
     const claim=force
@@ -1681,10 +1690,41 @@ export async function startServer(options={}) {
           AND (refresh_started_at IS NULL OR refresh_started_at<=now()-interval '60 seconds')
           AND version=$3 AND enabled AND takedown_at IS NULL`,[source.id,refreshId,source.version,refreshCooldownMs]);
     if (!claim.rowCount) throw new HttpError(429,'这个来源 2 小时内已拉取过或正在拉取');
-    refreshing++;
+    if (background) backgroundRefreshing++;
+    else foregroundRefreshing++;
     try {
       const upstreamUrl=unpackSourceUrl(source.upstream_url);
-      const fetched=await fetchSource(upstreamUrl,{timeoutMs});
+      const valKey=key('src-http-val',source.id);
+      let condHeaders={};
+      if (!force) {
+        const valRaw=await cache.get(valKey).catch(()=>null);
+        if (valRaw) {
+          try {
+            const parsedVal=JSON.parse(valRaw);
+            if (parsedVal?.etag) condHeaders.etag=parsedVal.etag;
+            if (parsedVal?.lastModified) condHeaders.lastModified=parsedVal.lastModified;
+          } catch {}
+        }
+      }
+      const fetched=await fetchSource(upstreamUrl,{timeoutMs,...condHeaders});
+      if (fetched && typeof fetched==='object' && fetched.notModified===true) {
+        const {rows:notMod}=await db.query(
+          `UPDATE sources SET fetched_at=now(),refresh_id=NULL,refresh_started_at=NULL,
+             quota=coalesce($3,quota),last_refresh_error='',consecutive_refresh_failures=0,
+             next_refresh_at=now()+interval '8 hours'
+           WHERE id=$1 AND refresh_id=$2 AND version=$4 AND enabled
+           RETURNING id,version,fetched_at`,
+          [source.id,refreshId,cleanQuota(fetched.quota),source.version]
+        );
+        if (!notMod.length) throw new HttpError(409,'来源已变更，请重新打开');
+        if (fetched.etag || fetched.lastModified) {
+          await cache.set(valKey,JSON.stringify({etag:fetched.etag || null,lastModified:fetched.lastModified || null}),{EX:14*86400}).catch(()=>{});
+        }
+        return notMod[0];
+      }
+      if (fetched && typeof fetched==='object' && (fetched.etag || fetched.lastModified)) {
+        await cache.set(valKey,JSON.stringify({etag:fetched.etag || null,lastModified:fetched.lastModified || null}),{EX:14*86400}).catch(()=>{});
+      }
       const rawText=typeof fetched==='string' ? fetched : fetched.body;
       const rawSig=hash(rawText).toString('hex')+':'+hash(JSON.stringify(source.filter_keywords || [])).toString('hex').slice(0,16);
       const rawCacheKey=key('src-raw',source.id,source.version);
@@ -1692,7 +1732,7 @@ export async function startServer(options={}) {
       if (prevRawSig && prevRawSig===rawSig) {
         const {rows:unchanged}=await db.query(
           `UPDATE sources SET fetched_at=now(),refresh_id=NULL,refresh_started_at=NULL,quota=$3,
-             last_refresh_error='',next_refresh_at=now()+interval '8 hours'
+             last_refresh_error='',consecutive_refresh_failures=0,next_refresh_at=now()+interval '8 hours'
            WHERE id=$1 AND refresh_id=$2 AND version=$4 AND enabled
            RETURNING id,version,fetched_at`,
           [source.id,refreshId,cleanQuota(fetched.quota),source.version]
@@ -1701,18 +1741,21 @@ export async function startServer(options={}) {
         await cache.set(rawCacheKey,rawSig,{EX:7*86400}).catch(()=>{});
         return unchanged[0];
       }
-      const {nodes}=normalizeNodes(rawText,{keywords:source.filter_keywords,allowEmpty:true});
-      const canonical=JSON.stringify(nodes);
-      const plainPacked=await zip(canonical);
-      const {rows:[curRow]}=await db.query('SELECT body FROM sources WHERE id=$1',[source.id]);
-      const prevCanonical=curRow?.body ? (await unzip(unpackSourceBody(curRow.body))).toString('utf8') : '';
-      const changed=prevCanonical!==canonical;
-      const packed=packSourceBody(plainPacked);
+      const parsedPack=await runParseSerial(async()=>{
+        const {nodes}=normalizeNodes(rawText,{keywords:source.filter_keywords,allowEmpty:true});
+        const canonical=JSON.stringify(nodes);
+        const plainPacked=await zip(canonical);
+        const {rows:[curRow]}=await db.query('SELECT body FROM sources WHERE id=$1',[source.id]);
+        const prevCanonical=curRow?.body ? (await unzip(unpackSourceBody(curRow.body))).toString('utf8') : '';
+        const changed=prevCanonical!==canonical;
+        const packed=packSourceBody(plainPacked);
+        return { nodeIds:nodes.map(n=>n.id), changed, packed };
+      });
       const {rows}=await db.query(`UPDATE sources SET body=$3,fingerprints=$4::text[],node_count=cardinality($4::text[]),
         version=version+CASE WHEN $7::boolean THEN 1 ELSE 0 END,
         updated_at=CASE WHEN $7::boolean THEN now() ELSE updated_at END,
         fetched_at=now(),refresh_id=NULL,refresh_started_at=NULL,quota=$6,
-        last_refresh_error='',next_refresh_at=now()+interval '8 hours',
+        last_refresh_error='',consecutive_refresh_failures=0,next_refresh_at=now()+interval '8 hours',
         exit_regions=CASE WHEN $7::boolean THEN
           coalesce((SELECT jsonb_object_agg(e.key,e.value) FROM jsonb_each(exit_regions) e WHERE e.key=ANY($4::text[])), '{}'::jsonb)
           ELSE exit_regions END,
@@ -1721,10 +1764,10 @@ export async function startServer(options={}) {
             FROM jsonb_each(exit_regions) e WHERE e.key=ANY($4::text[]) AND (e.value->>'country') ~ '^[A-Za-z]{2}$' AND upper(e.value->>'country') NOT IN ('XX','ZZ')),'{}'::text[])
           ELSE exit_countries END
         WHERE id=$1 AND refresh_id=$2 AND version=$5 AND enabled
-        RETURNING id,version,fetched_at`,[source.id,refreshId,packed,nodes.map(n=>n.id),source.version,cleanQuota(fetched.quota),changed]);
+        RETURNING id,version,fetched_at`,[source.id,refreshId,parsedPack.packed,parsedPack.nodeIds,source.version,cleanQuota(fetched.quota),parsedPack.changed]);
       if (!rows.length) throw new HttpError(409,'来源已变更，请重新打开');
       await cache.set(key('src-raw',source.id,rows[0].version),rawSig,{EX:7*86400}).catch(()=>{});
-      if (changed) {
+      if (parsedPack.changed) {
         await db.query(recomputeSourceRank,[source.id,rows[0].version]).catch(()=>{});
         evictSourceNodeCache(source.id);
         await invalidateSource(source.id);
@@ -1732,19 +1775,26 @@ export async function startServer(options={}) {
       }
       return rows[0];
     } catch (error) {
-      // The last good body stays available. Apply stronger backoff for permanent upstream errors.
+      // The last good body stays available. Apply exponential backoff for repeated failures.
       const errMsg=String(error?.message || '拉取失败').slice(0,200);
       const isPermanent=/HTTP (403|404|410|422)|超过 (?:16|32) MiB|返回内容为空|无法解析|公网 HTTP|跳转次数过多/i.test(errMsg);
-      const backoffHours=isPermanent ? 8 : 2;
+      const nextFailures=(Number(source.consecutive_refresh_failures) || 0)+1;
+      const backoffHours=isPermanent
+        ? (nextFailures===1 ? 8 : (nextFailures===2 ? 24 : 72))
+        : (nextFailures===1 ? 2 : (nextFailures===2 ? 6 : (nextFailures===3 ? 12 : 24)));
       await db.query(`UPDATE sources SET refresh_id=NULL,refresh_started_at=NULL,last_refresh_error=$3,
+        consecutive_refresh_failures=consecutive_refresh_failures+1,
         next_refresh_at=CASE WHEN kind='url' THEN now()+($4::int * interval '1 hour') ELSE next_refresh_at END
         WHERE id=$1 AND refresh_id=$2`,[source.id,refreshId,errMsg,backoffHours]);
       throw error;
-    } finally { refreshing--; }
+    } finally {
+      if (background) backgroundRefreshing--;
+      else foregroundRefreshing--;
+    }
   }
 
   async function forceRefreshSource(sourceId) {
-    const {rows:[src]}=await db.query('SELECT id,owner_id,version,enabled,kind,upstream_url,fetched_at,filter_keywords,takedown_at FROM sources WHERE id=$1',[sourceId]);
+    const {rows:[src]}=await db.query('SELECT id,owner_id,version,enabled,kind,upstream_url,fetched_at,filter_keywords,takedown_at,consecutive_refresh_failures FROM sources WHERE id=$1',[sourceId]);
     if (!src) throw new HttpError(404,'来源不存在');
     if (src.kind!=='url') throw new HttpError(409,'只有订阅链接来源支持服务端拉取');
     if (!src.enabled || src.takedown_at) throw new HttpError(409,'来源未上架，无法拉取');
@@ -1760,21 +1810,28 @@ export async function startServer(options={}) {
     let refreshed=0, failed=0, cleanedReports=0;
     try {
       // 仅拉取 7 天内仍被任意订阅使用的活跃 URL 来源；超过 7 天无人更新/拉取的来源自动休眠
-      const {rows:due}=await db.query(`SELECT s.id,s.owner_id,s.version,s.enabled,s.kind,s.upstream_url,s.fetched_at,s.filter_keywords,s.last_refresh_error,s.next_refresh_at
+      const {rows:due}=await db.query(`SELECT s.id,s.owner_id,s.version,s.enabled,s.kind,s.upstream_url,s.fetched_at,s.filter_keywords,s.last_refresh_error,s.next_refresh_at,s.consecutive_refresh_failures
         FROM sources s JOIN accounts a ON a.id=s.owner_id
         WHERE s.kind='url' AND s.enabled AND a.enabled AND s.takedown_at IS NULL
           AND (s.next_refresh_at IS NULL OR s.next_refresh_at<=now())
           AND s.fetched_at<=now()-($1::bigint * interval '1 millisecond')
           AND EXISTS (SELECT 1 FROM subscriptions sub WHERE sub.source_ids @> ARRAY[s.id] AND sub.last_pulled_at > now() - interval '7 days')
-        ORDER BY coalesce(s.next_refresh_at, s.fetched_at) ASC LIMIT 3`,[refreshCooldownMs]);
-      for (let i=0; i<due.length; i++) {
-        if (i>0) await new Promise(r=>setTimeout(r,150));
-        try {
-          await refreshSource(due[i],null,{force:false,background:true});
-          refreshed++;
-        } catch {
-          failed++;
-        }
+        ORDER BY coalesce(s.next_refresh_at, s.fetched_at) ASC LIMIT 30`,[refreshCooldownMs]);
+      if (due.length) {
+        const workers=due.length>12 ? 6 : (due.length>4 ? 4 : Math.min(2,due.length));
+        let idx=0;
+        await Promise.all(Array.from({length:workers},async()=>{
+          while (idx<due.length) {
+            const src=due[idx++];
+            try {
+              await refreshSource(src,null,{force:false,background:true});
+              refreshed++;
+            } catch {
+              failed++;
+            }
+            await new Promise(r=>setImmediate(r));
+          }
+        }));
       }
       if (Date.now()-lastCleanupAt>=3600000) {
         const rep=await db.query("DELETE FROM usage_reports WHERE tested_at < now() - interval '7 days'");
@@ -2585,7 +2642,7 @@ export async function startServer(options={}) {
         ? await db.query(`UPDATE sources SET title=$3,kind=$4,upstream_url=$5,body=$6,fingerprints=$7::text[],node_count=cardinality($7::text[]),
           version=version+1,updated_at=now(),fetched_at=now(),provider_passed=$8,provider_total=$9,
           provider_country=$10,provider_nodes=$11,provider_tested_at=now(),provider_version=version+1,max_users=$12,filter_keywords=$13,quota=$14,refresh_id=NULL,refresh_started_at=NULL,
-          last_refresh_error='',next_refresh_at=CASE WHEN $4='url' THEN now()+interval '8 hours' ELSE NULL END,
+          last_refresh_error='',consecutive_refresh_failures=0,next_refresh_at=CASE WHEN $4='url' THEN now()+interval '8 hours' ELSE NULL END,
           rank_version=version+1,rank_tested_at=now(),rank_score=round(5800.0*$8::integer/GREATEST(1,$9::integer))::int,
           exit_regions=coalesce((SELECT jsonb_object_agg(e.key,e.value) FROM jsonb_each(exit_regions) e WHERE e.key=ANY($7::text[])), '{}'::jsonb) || $15::jsonb,
           exit_countries=coalesce((SELECT array_agg(DISTINCT upper(e.value->>'country') ORDER BY upper(e.value->>'country'))

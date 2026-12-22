@@ -387,6 +387,8 @@ test('encrypted storage, email verification/reset, OAuth unbind, sub v2ray/rotat
   let upstreamVersion=1;
   let upstreamNodes=[{name:'自动刷新节点-v1',type:'ss',server:'auto1.example',port:443,cipher:'aes-128-gcm',password:'pw1'}];
 
+  let upstreamMode='ok';
+  let upstreamEtag='"etag-v3"';
   app=await startServer({
     ...stack,
     port:0,
@@ -395,10 +397,19 @@ test('encrypted storage, email verification/reset, OAuth unbind, sub v2ray/rotat
     adminPassword,
     enableScheduler:false,
     sendMail:async (_cfg,mail)=>{ sentEmails.push(mail); },
-    fetchSource:async ()=>({
-      body:JSON.stringify(upstreamNodes),
-      quota:null
-    })
+    fetchSource:async (_url,opts={})=>{
+      if (upstreamMode==='fail404') throw new Error('上游返回 HTTP 404');
+      if (upstreamMode==='notmod' && opts.etag===upstreamEtag) {
+        return { notModified:true, body:null, etag:upstreamEtag, lastModified:null, quota:null };
+      }
+      return {
+        notModified:false,
+        body:JSON.stringify(upstreamNodes),
+        etag:upstreamEtag,
+        lastModified:null,
+        quota:null
+      };
+    }
   });
 
   const api=async (path,{method='GET',token,body,headers={}}={})=>{
@@ -618,6 +629,31 @@ test('encrypted storage, email verification/reset, OAuth unbind, sub v2ray/rotat
   assert.equal(manualRefresh.data.refreshed,1);
   const v3Row=await app.db.query('SELECT version FROM sources WHERE id=$1',[srcId]);
   assert.equal(v3Row.rows[0].version,3);
+
+  // 验证上游 ETag/304 条件拉取不升版本且清零失败计数；连续 HTTP 404 按 8h -> 24h -> 72h 指数退避
+  await app.db.query("UPDATE subscriptions SET last_pulled_at=now() WHERE id=$1",[subId]);
+  await app.db.query("UPDATE sources SET fetched_at=now()-interval '130 minutes', next_refresh_at=now()-interval '1 minute' WHERE id=$1",[srcId]);
+  upstreamMode='notmod';
+  const tick304=await app.runSchedulerTick();
+  assert.equal(tick304.refreshed,1);
+  const after304=(await app.db.query('SELECT version, consecutive_refresh_failures FROM sources WHERE id=$1',[srcId])).rows[0];
+  assert.equal(after304.version,3);
+  assert.equal(after304.consecutive_refresh_failures,0);
+
+  upstreamMode='fail404';
+  for (const [step, minHours] of [[1, 7], [2, 23], [3, 71]]) {
+    await app.db.query("UPDATE sources SET fetched_at=now()-interval '130 minutes', next_refresh_at=now()-interval '1 minute' WHERE id=$1",[srcId]);
+    const tickFail=await app.runSchedulerTick();
+    assert.equal(tickFail.failed,1);
+    const fr=(await app.db.query(`SELECT consecutive_refresh_failures AS f, extract(epoch from (next_refresh_at - now()))/3600 AS hrs FROM sources WHERE id=$1`,[srcId])).rows[0];
+    assert.equal(fr.f,step);
+    assert.ok(Number(fr.hrs) >= minHours, `step ${step} expected >=${minHours}h backoff, got ${fr.hrs}`);
+  }
+  upstreamMode='notmod';
+  await app.db.query("UPDATE sources SET fetched_at=now()-interval '130 minutes', next_refresh_at=now()-interval '1 minute' WHERE id=$1",[srcId]);
+  assert.equal((await app.runSchedulerTick()).refreshed,1);
+  assert.equal((await app.db.query('SELECT consecutive_refresh_failures AS f FROM sources WHERE id=$1',[srcId])).rows[0].f,0);
+  upstreamMode='ok';
 
   // 7. 运维后台管理：用户筛选/停用、来源强下架（阻止提供者自行上架）、订阅管理、维护模式
   const adminUsers=await api('/api/admin/users?authType=no_password',{token:adminToken});
