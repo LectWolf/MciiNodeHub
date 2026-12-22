@@ -123,7 +123,7 @@ if (!window.mcii && !window.__TAURI__?.core?.invoke && ['http:', 'https:'].inclu
     copy:value=>navigator.clipboard.writeText(value),
     engineStatus:async()=>({installed:false}),
     engineMirrors:desktopOnly,
-    appVersion:async()=>'1.0.8',
+    appVersion:async()=>'1.0.9',
     onEngineMirrorProbe:()=>()=>{},
     updateMirrors:desktopOnly,
     updateCheck:desktopOnly,
