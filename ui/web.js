@@ -107,6 +107,7 @@ if (!window.mcii && !window.__TAURI__?.core?.invoke && ['http:', 'https:'].inclu
       if (Array.isArray(countries) && countries.length) params.set('countries',countries.map(c=>String(c).toUpperCase()).join(','));
       return json(pathFor(id)+'/details?'+params);
     },
+    sourceAvailability:id=>json(pathFor(id)+'/availability'),
     async pull(id,etag,refresh) {
       const path=pathFor(id);
       if (refresh) await write(path+'/refresh',{});
@@ -122,7 +123,7 @@ if (!window.mcii && !window.__TAURI__?.core?.invoke && ['http:', 'https:'].inclu
     copy:value=>navigator.clipboard.writeText(value),
     engineStatus:async()=>({installed:false}),
     engineMirrors:desktopOnly,
-    appVersion:async()=>'1.0.7',
+    appVersion:async()=>'1.0.8',
     onEngineMirrorProbe:()=>()=>{},
     updateMirrors:desktopOnly,
     updateCheck:desktopOnly,

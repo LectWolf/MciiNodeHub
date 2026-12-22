@@ -1085,6 +1085,7 @@ label { display: grid; gap: 6px; font-weight: 550; font-size: 13px; }
 .node-metric-sub .flag-svg { width: 13px; height: 10px; border-radius: 1.5px; flex: none; }
 
 .state-pass { color: var(--success); }
+.state-warn { color: var(--warn); }
 .state-timeout { color: var(--warn); }
 .state-fail { color: var(--danger); }
 .state-untested { color: var(--muted); }
@@ -1660,6 +1661,16 @@ label { display: grid; gap: 6px; font-weight: 550; font-size: 13px; }
 .preview-node-top .flag-svg { width: 16px; height: 12px; flex: none; border-radius: 2px; }
 .preview-node-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .preview-node-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.preview-node-foot .state-warn { color: var(--warn); font-weight: 600; }
+.preview-node-foot .state-pass { color: var(--success); font-weight: 600; }
+.preview-node-foot .state-fail { color: var(--danger); font-weight: 600; }
+.import-filter-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.import-filter-btn { font-size: 12px; padding: 3px 9px; border-radius: 6px; }
+.import-filter-btn.is-active { background: var(--tint); color: var(--accent); border-color: var(--tint-border); }
+.import-more-wrap { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 10px; }
+.card .stats b.state-pass { color: var(--success); }
+.card .stats b.state-warn { color: var(--warn); }
+.card .stats b.state-fail { color: var(--danger); }
 
 .kv-grid { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 7px 10px; font-size: 12.5px; }
 .kv-grid dt { color: var(--muted); }

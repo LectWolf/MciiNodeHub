@@ -387,19 +387,39 @@
 
           const metrics = document.createElement('div');
           metrics.className = 'pub-metrics';
-          const repTotal = (s.passed || 0) + (s.failed || 0);
-          const repPct = s.reporters > 0 && repTotal > 0 ? Math.round((s.passed / repTotal) * 100) : null;
-          const estUsable = repPct !== null && s.nodeCount > 0
-            ? Math.min(s.nodeCount, Math.round((s.nodeCount * s.passed) / repTotal))
-            : null;
-          const repTip = repPct !== null
-            ? `近 7 天 ${s.reporters} 人实测 · 累计 ${s.passed}/${repTotal} 节点次通过${estUsable !== null ? `（约 ${estUsable}/${s.nodeCount} 节点可用）` : ''}`
-            : '近 7 天暂无其他用户实测回报';
+          const nodeCount = Number(s.nodeCount || 0);
+          const hasNodeAgg = s.recentTestedNodes !== undefined && s.recentTestedNodes !== null;
+          const tested = hasNodeAgg ? Number(s.recentTestedNodes || 0) : 0;
+          const healthy = hasNodeAgg ? Number(s.recentHealthyNodes || 0) : 0;
+          const unstable = hasNodeAgg ? Number(s.recentUnstableNodes || 0) : 0;
+          const reporters = hasNodeAgg ? Number(s.recentReporters || 0) : Number(s.reporters || 0);
+          let repVal = '—';
+          let repLbl = reporters > 0 ? `近7日 ${reporters}人` : '近7日回报';
+          let repTip = '近 7 天暂无其他用户实测回报';
+          let repCls = '';
+          if (hasNodeAgg && tested > 0) {
+            const dead = Math.max(0, tested - healthy - unstable);
+            const cov = nodeCount > 0 ? tested / nodeCount : 0;
+            const covPct = Math.round(cov * 100);
+            const pct = Math.round((healthy / tested) * 100);
+            repVal = cov >= 0.3 ? `${pct}%` : `${healthy}/${tested}`;
+            repLbl = cov >= 0.3 ? (reporters > 0 ? `近7日 ${reporters}人` : '近期可用') : '局部实测';
+            repCls = pct >= 50 ? 'state-pass' : (pct >= 20 ? 'state-warn' : 'state-fail');
+            repTip = `近 7 天 ${reporters} 位用户实测 ${tested}/${nodeCount} 个节点（覆盖 ${covPct}%）：${healthy} 可用（≥50%）· ${unstable} 不稳定（<50%）· ${dead} 不可用`;
+          } else if (!hasNodeAgg) {
+            const repTotal = (s.passed || 0) + (s.failed || 0);
+            if (s.reporters > 0 && repTotal > 0) {
+              const pct = Math.round((s.passed / repTotal) * 100);
+              repVal = `${pct}%`;
+              repCls = pct >= 50 ? 'state-pass' : (pct >= 20 ? 'state-warn' : 'state-fail');
+              repTip = `近 7 天 ${s.reporters} 人实测 · ${s.passed}/${repTotal} 节点次通过`;
+            }
+          }
           [
-            [String(s.nodeCount ?? 0), '节点总数', ''],
-            [s.providerTotal ? `${s.providerPassed}/${s.providerTotal}` : '待测', '提供者自测', ''],
-            [repPct !== null ? `${repPct}%` : '—', s.reporters > 0 ? `近7日 ${s.reporters}人` : '近7日回报', repTip]
-          ].forEach(([val, lbl, tip]) => {
+            [String(nodeCount), '节点总数', '', ''],
+            [s.providerTotal ? `${s.providerPassed}/${s.providerTotal}` : '待测', '提供者自测', '', ''],
+            [repVal, repLbl, repTip, repCls]
+          ].forEach(([val, lbl, tip, cls]) => {
             const box = document.createElement('div');
             box.className = 'pub-metric';
             if (tip) {
@@ -409,6 +429,7 @@
             }
             const st = document.createElement('strong');
             st.textContent = val;
+            if (cls) st.className = cls;
             const sp = document.createElement('span');
             sp.textContent = lbl;
             box.append(st, sp);
@@ -565,7 +586,17 @@
           if (n.userSamples > 0) {
             const uLine = document.createElement('div');
             uLine.className = 'portal-node-meta';
-            uLine.textContent = `实测 ${n.userAvgDelay !== null ? n.userAvgDelay + ' ms' : '超时'} · ${n.userSamples} 样本`;
+            const uPassed = Number.isFinite(n.userPassed)
+              ? n.userPassed
+              : (n.userPassRate !== null && n.userPassRate !== undefined ? Math.round((n.userPassRate / 100) * n.userSamples) : 0);
+            const isDead = uPassed === 0;
+            const isUnstable = uPassed > 0 && uPassed * 2 < n.userSamples;
+            const uVal = document.createElement('span');
+            uVal.className = isDead ? 'delay-bad' : (isUnstable ? 'delay-warn' : 'delay-ok');
+            uVal.textContent = `实测 ${n.userAvgDelay !== null ? n.userAvgDelay + ' ms' : (isDead ? '不可用' : '可用')}`;
+            const uSub = document.createElement('span');
+            uSub.textContent = `${uPassed}/${n.userSamples} 样本${isUnstable ? ' · 不稳定' : ''}`;
+            uLine.append(uVal, uSub);
             card.append(uLine);
           }
           grid.append(card);

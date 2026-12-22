@@ -937,7 +937,11 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 }
 .delay-good { color: var(--accent); font-weight: 650; }
 .delay-warn { color: var(--warn); font-weight: 650; }
+.delay-warn { color: var(--warn, #d97706); font-weight: 650; }
 .delay-bad { color: var(--danger); font-weight: 650; }
+.pub-metric strong.state-pass { color: var(--success, #16a34a); }
+.pub-metric strong.state-warn { color: var(--warn, #d97706); }
+.pub-metric strong.state-fail { color: var(--danger); }
 .portal-modal-foot {
   display: flex;
   align-items: center;

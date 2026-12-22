@@ -223,6 +223,7 @@ test('Server Portal serves product overview, live stats, downloads & interactive
   // Full source blocked for unauth user, allowed for already-subscribed subUser
   assert.equal((await fetch(`${app.url}/api/sources/${fullPubJson.id}/nodes`, { headers: { Authorization: `Bearer ${unauthUser.token}` } })).status, 403);
   assert.equal((await fetch(`${app.url}/api/sources/${fullPubJson.id}/details?version=1&page=0`, { headers: { Authorization: `Bearer ${unauthUser.token}` } })).status, 403);
+  assert.equal((await fetch(`${app.url}/api/sources/${fullPubJson.id}/availability`, { headers: { Authorization: `Bearer ${unauthUser.token}` } })).status, 403);
   assert.equal((await fetch(`${app.url}/api/sources/${fullPubJson.id}/edit`, { headers: { Authorization: `Bearer ${unauthUser.token}` } })).status, 403);
   assert.equal((await fetch(`${app.url}/api/public/sources/${fullPubJson.id}/nodes`)).status, 404);
   assert.equal((await fetch(`${app.url}/api/test-ticket`, {
@@ -239,6 +240,7 @@ test('Server Portal serves product overview, live stats, downloads & interactive
   // Private source blocked for unauth user on every endpoint
   assert.equal((await fetch(`${app.url}/api/sources/${privPub.id}/nodes`, { headers: { Authorization: `Bearer ${unauthUser.token}` } })).status, 404);
   assert.equal((await fetch(`${app.url}/api/sources/${privPub.id}/details?version=1&page=0`, { headers: { Authorization: `Bearer ${unauthUser.token}` } })).status, 404);
+  assert.equal((await fetch(`${app.url}/api/sources/${privPub.id}/availability`, { headers: { Authorization: `Bearer ${unauthUser.token}` } })).status, 404);
   assert.equal((await fetch(`${app.url}/api/sources/${privPub.id}/edit`, { headers: { Authorization: `Bearer ${unauthUser.token}` } })).status, 403);
   assert.equal((await fetch(`${app.url}/api/public/sources/${privPub.id}/nodes`)).status, 404);
   assert.equal((await fetch(`${app.url}/api/test-ticket`, {
@@ -606,6 +608,102 @@ test('Server Portal serves product overview, live stats, downloads & interactive
   assert.equal(detailReqs.some(u => /\/details\?.*withNodes=1/.test(u)), true, 'openDetails must request details?withNodes=1');
   assert.equal(await page.locator('#details-test').isVisible(), false);
   await capture('web-app-desktop-dark');
+  // Multi-page 60-node source: verify /availability covers page 2, 2/5 unstable -> yellow & skipped, partial test shows X/Y not 100%
+  const mpConfigs = Array.from({ length: 60 }, (_, i) => ({
+    name: `MP-NODE-${i + 1}`,
+    type: 'vless',
+    server: `mp-${i + 1}.example`,
+    port: 443,
+    uuid: `11111111-1111-4111-8111-${String(i + 1).padStart(12, '0')}`
+  }));
+  const mpParsed = normalizeNodes(JSON.stringify(mpConfigs));
+  const mpSig = createHash('sha256').update(JSON.stringify(mpParsed.nodes)).digest('hex');
+  const mpTk = await (await fetch(`${app.url}/api/test-ticket`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'publish', draft: { signature: mpSig, upstream: null } })
+  })).json();
+  const mpPub = await (await fetch(`${app.url}/api/sources`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: '多页可用性校验源',
+      configs: mpConfigs,
+      ticket: mpTk.ticket,
+      results: mpParsed.nodes.map((n, i) => ({
+        id: n.id,
+        outcome: (i === 0 || i === 55) ? 'pass' : 'fail',
+        delay: (i === 0 || i === 55) ? 95 : undefined,
+        exitCountry: 'JP'
+      }))
+    })
+  })).json();
+  // Create 5 community testers: node 0 gets 2/5 pass (unstable -> yellow & skipped), node 55 gets 4/5 pass (page 2 healthy)
+  for (let t = 0; t < 5; t++) {
+    const tu = await (await fetch(`${app.url}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: `mp_tester_${t}`, displayName: `测试员${t}`, password: 'test-password-123' })
+    })).json();
+    const ttk = await (await fetch(`${app.url}/api/test-ticket`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tu.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'usage', sources: [{ id: mpPub.id, version: 1 }] })
+    })).json();
+    const rr = await fetch(`${app.url}/api/sources/${mpPub.id}/reports`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tu.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ticket: ttk.ticket,
+        results: [
+          { id: mpParsed.nodes[0].id, outcome: t < 2 ? 'pass' : 'fail', ...(t < 2 ? { delay: 110 } : {}) },
+          { id: mpParsed.nodes[55].id, outcome: t < 4 ? 'pass' : 'fail', ...(t < 4 ? { delay: 80 } : {}) }
+        ]
+      })
+    });
+    assert.equal(rr.status, 200);
+  }
+  const mpAvail = await (await fetch(`${app.url}/api/sources/${mpPub.id}/availability`, {
+    headers: { Authorization: `Bearer ${subUser.token}` }
+  })).json();
+  assert.deepEqual(mpAvail.nodes[mpParsed.nodes[0].id].u, [2, 5, 110]);
+  assert.deepEqual(mpAvail.nodes[mpParsed.nodes[55].id].u, [4, 5, 80]);
+  const mpCat = await (await fetch(`${app.url}/api/catalog?mine=0&sort=newest&page=1`, {
+    headers: { Authorization: `Bearer ${subUser.token}` }
+  })).json();
+  const mpCardData = mpCat.items.find(i => i.id === mpPub.id);
+  assert.equal(mpCardData.recent_tested_nodes, 2);
+  assert.equal(mpCardData.recent_healthy_nodes, 1);
+  assert.equal(mpCardData.recent_unstable_nodes, 1);
+
+  // Check UI renders 局部实测 (1/2, NOT 50% or 100%) on Discover card, yellow state-warn on 2/5 node, and skips it in full-source import modal
+  await page.reload({ waitUntil: 'networkidle' });
+  const mpSortBtn = page.locator('#discover-sort');
+  if (await mpSortBtn.count()) {
+    await mpSortBtn.click();
+    await page.getByRole('option', { name: '最新发布' }).click().catch(() => {});
+  }
+  const mpCard = page.locator('#cards .card', { hasText: '多页可用性校验源' });
+  await mpCard.waitFor({ state: 'visible', timeout: 8000 });
+  assert.match(await mpCard.textContent(), /1\/2/);
+  assert.match(await mpCard.textContent(), /局部实测/);
+
+  // Test full-source import modal "仅选可用" selects ONLY node 55 (page 2 healthy), skipping unstable 2/5 node 0
+  await mpCard.locator('.catalog-check').click();
+  await page.locator('#import').click();
+  await page.locator('#app-modal').waitFor({ state: 'visible' });
+  await page.locator('#app-modal').getByRole('button', { name: '仅选可用' }).click();
+  assert.match(await page.locator('#app-modal h3').first().textContent(), /已选 1\/60/);
+  await page.locator('#app-modal').getByRole('button', { name: '取消', exact: true }).click();
+  await page.locator('#app-modal').waitFor({ state: 'hidden' });
+
+  // Open details -> 2/5 node must have .state-warn and be skipped by select-available
+  await mpCard.locator('.card-title').click();
+  await page.locator('#details-nodes .node-metric-value.state-warn').first().waitFor({ state: 'visible' });
+  await page.locator('#details-pick-available-btn').click();
+  assert.equal(await page.locator('#details-nodes .node-card.is-picked').count(), 0);
+  await page.locator('#details-back').click();
+
   // Save from compose workbench -> new subscription card appears immediately in #subscriptions-list
   // Free one slot so webUser is at 2/3 (within the 3-subscription web limit; note desk4th was created too, so delete 2)
   const existingSubs = (await (await fetch(`${app.url}/api/subscriptions`, { headers: wuWeb })).json()).items;

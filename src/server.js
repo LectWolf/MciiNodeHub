@@ -182,29 +182,43 @@ const syncProviderRetest=`
 `;
 
 const recomputeSourceRank=`
-  WITH recent_users AS (
-    SELECT u.passed, u.failed,
-      CASE
-        WHEN u.tested_at > now() - interval '24 hours' THEN 1.0::double precision
-        WHEN u.tested_at > now() - interval '3 days' THEN 0.80::double precision
-        ELSE 0.55::double precision
-      END AS w_age
-    FROM usage_reports u
-    JOIN sources s0 ON s0.id=u.source_id
-    WHERE u.source_id=$1 AND u.source_version=$2 AND u.account_id<>s0.owner_id
-      AND u.tested_at>now()-interval '${testWindow} days'
-    ORDER BY u.tested_at DESC LIMIT ${detailReporterLimit}
+  WITH src_meta AS (
+    SELECT s.*
+    FROM sources s
+    WHERE s.id=$1 AND s.version=$2
+  ),
+  fps AS (
+    SELECT DISTINCT unnest(fingerprints) AS nid FROM src_meta
+  ),
+  node_rows AS MATERIALIZED (
+    SELECT nr.node_id, nr.account_id, nr.outcome, nr.delay
+    FROM node_reports nr
+    JOIN src_meta sm ON true
+    JOIN fps ON fps.nid = nr.node_id
+    WHERE nr.account_id <> sm.owner_id
+      AND nr.tested_at > now() - interval '${testWindow} days'
+  ),
+  per_node AS (
+    SELECT node_id,
+      count(*)::int AS tot,
+      count(*) FILTER (WHERE outcome='pass')::int AS p,
+      avg(delay) FILTER (WHERE outcome='pass' AND delay IS NOT NULL)::double precision AS avg_d
+    FROM node_rows
+    GROUP BY node_id
   ),
   user_agg AS (
-    SELECT count(*)::double precision AS reporters,
-      coalesce(sum(passed * w_age), 0)::double precision AS w_passed,
-      coalesce(sum((passed + failed) * w_age), 0)::double precision AS w_total
-    FROM recent_users
+    SELECT
+      count(*)::int AS tested_nodes,
+      count(*) FILTER (WHERE p * 2 >= tot)::int AS healthy_nodes,
+      count(*) FILTER (WHERE p > 0 AND p * 2 < tot)::int AS unstable_nodes,
+      avg(avg_d) FILTER (WHERE p * 2 >= tot)::double precision AS user_avg_delay,
+      (SELECT count(DISTINCT account_id)::int FROM node_rows) AS reporters
+    FROM per_node
   ),
   provider_retest AS (
     SELECT r.passed, r.failed, r.tested_at
     FROM usage_reports r
-    JOIN sources s0 ON s0.id=r.source_id
+    JOIN src_meta s0 ON s0.id=r.source_id
     WHERE r.source_id=$1 AND r.source_version=$2 AND r.account_id=s0.owner_id
       AND r.tested_at>now()-interval '${testWindow} days'
     LIMIT 1
@@ -213,25 +227,23 @@ const recomputeSourceRank=`
     SELECT s.*,
       (SELECT count(DISTINCT sub.owner_id)::double precision FROM subscriptions sub
        WHERE sub.source_ids @> ARRAY[s.id] AND sub.owner_id <> s.owner_id) AS active_users,
-      (SELECT avg(nr.delay)::double precision FROM node_reports nr
-       WHERE nr.node_id = ANY(s.fingerprints) AND nr.account_id <> s.owner_id
-         AND nr.outcome='pass' AND nr.delay IS NOT NULL
-         AND nr.tested_at > now() - interval '${testWindow} days') AS user_avg_delay,
       (SELECT avg((e.value->>'delay')::double precision) FROM jsonb_each(coalesce(s.provider_nodes,'{}'::jsonb)) e
        WHERE s.provider_version=s.version AND e.value->>'outcome'='pass' AND (e.value->>'delay') ~ '^\\d+$') AS prov_avg_delay,
       (SELECT avg(LEAST(100.0, GREATEST(0.0, (e.value->'quality'->>'qualityScore')::double precision))) / 100.0
        FROM jsonb_each(coalesce(s.exit_regions,'{}'::jsonb)) e
        WHERE (e.value->'quality'->>'qualityScore') ~ '^\\d+(\\.\\d+)?$') AS avg_quality
-    FROM sources s
-    WHERE s.id=$1 AND s.version=$2
+    FROM src_meta s
   ),
   calc AS (
     SELECT s.id, s.version, s.node_count, s.provider_version, s.provider_passed,
-      s.active_users, ua.reporters, ua.w_total,
-      COALESCE(s.user_avg_delay, s.prov_avg_delay) AS avg_delay,
+      s.active_users,
+      ua.tested_nodes, ua.healthy_nodes, ua.unstable_nodes, ua.reporters,
+      COALESCE(ua.user_avg_delay, s.prov_avg_delay) AS avg_delay,
       s.avg_quality,
-      CASE WHEN ua.w_total > 0 THEN (ua.w_passed + 0.75) / (ua.w_total + 1.0) ELSE NULL END AS u_rate,
-      (ua.reporters / (ua.reporters + 0.6)) AS confidence,
+      CASE WHEN ua.tested_nodes > 0 THEN
+        ua.healthy_nodes::double precision / ua.tested_nodes::double precision
+      ELSE NULL END AS raw_u_rate,
+      (ua.tested_nodes::double precision / (ua.tested_nodes::double precision + GREATEST(10.0, s.node_count::double precision * 0.20))) AS cov_weight,
       CASE WHEN s.provider_version=s.version AND s.provider_total>0 THEN
         (s.provider_passed::double precision / s.provider_total::double precision) *
         CASE
@@ -254,32 +266,32 @@ const recomputeSourceRank=`
     LEFT JOIN provider_retest pr ON true
   ),
   combined AS (
-    SELECT id, version, node_count, provider_version, provider_passed, active_users, reporters,
-      avg_delay, avg_quality,
+    SELECT id, version, node_count, provider_version, provider_passed, active_users,
+      tested_nodes, healthy_nodes, unstable_nodes, reporters,
+      avg_delay, avg_quality, raw_u_rate, cov_weight,
       CASE
         WHEN retest_rate IS NOT NULL AND pub_rate IS NOT NULL THEN (0.65 * retest_rate + 0.35 * pub_rate)
         ELSE coalesce(retest_rate, pub_rate)
-      END AS p_rate,
-      u_rate, confidence, w_total
+      END AS p_rate
     FROM calc
   ),
   scored AS (
-    SELECT id, version, node_count, provider_version, provider_passed, active_users, reporters, avg_delay, avg_quality,
-      u_rate, w_total, p_rate,
+    SELECT id, version, node_count, provider_version, provider_passed, active_users,
+      tested_nodes, healthy_nodes, unstable_nodes, reporters,
+      avg_delay, avg_quality, raw_u_rate, p_rate,
       CASE
-        WHEN u_rate IS NOT NULL AND w_total > 0 AND p_rate IS NOT NULL THEN
-          ((0.85 * confidence) / (0.85 * confidence + 0.15)) * u_rate +
-          (1.0 - ((0.85 * confidence) / (0.85 * confidence + 0.15))) * p_rate
-        WHEN u_rate IS NOT NULL AND w_total > 0 THEN (0.75 + 0.25 * confidence) * u_rate
+        WHEN raw_u_rate IS NOT NULL AND tested_nodes > 0 THEN
+          ((0.85 * cov_weight) / (0.85 * cov_weight + 0.15)) * raw_u_rate +
+          (1.0 - ((0.85 * cov_weight) / (0.85 * cov_weight + 0.15))) * COALESCE(p_rate, 0.20)
         WHEN p_rate IS NOT NULL THEN 0.72 * p_rate
         ELSE 0.0
       END AS r_pass
     FROM combined
   ),
   factors AS (
-    SELECT id, version, r_pass,
+    SELECT id, version, tested_nodes, healthy_nodes, unstable_nodes, reporters, r_pass,
       CASE
-        WHEN u_rate IS NOT NULL AND w_total > 0 THEN round(node_count::double precision * r_pass)
+        WHEN tested_nodes > 0 THEN healthy_nodes::double precision
         WHEN provider_version=version THEN LEAST(provider_passed::double precision, round(node_count::double precision * COALESCE(p_rate, 0.0)))
         ELSE 0.0
       END AS est_usable,
@@ -290,7 +302,12 @@ const recomputeSourceRank=`
       (0.55 * (active_users / (active_users + 8.0)) + 0.45 * (reporters / (reporters + 3.0))) AS s_community
     FROM scored
   )
-  UPDATE sources s SET rank_version=$2, rank_tested_at=now(),
+  UPDATE sources s SET
+    recent_tested_nodes=f.tested_nodes,
+    recent_healthy_nodes=f.healthy_nodes,
+    recent_unstable_nodes=f.unstable_nodes,
+    recent_reporters=f.reporters,
+    rank_version=$2, rank_tested_at=now(),
     rank_score=LEAST(10000, GREATEST(0, round(10000 *
       (CASE WHEN f.est_usable < 1 OR f.r_pass <= 0 THEN 0.0
             WHEN f.r_pass < 0.15 THEN f.r_pass / 0.15
@@ -322,6 +339,7 @@ const cardColumns = `s.id,s.title,s.kind,s.version,s.enabled,s.is_private,s.crea
   CASE WHEN a.avatar_version>0 OR a.avatar IS NOT NULL THEN '/api/avatars/' || a.id || '?v=' || GREATEST(1,a.avatar_version) ELSE NULL END AS provider_avatar,
   s.owner_id,
   s.provider_passed,s.provider_total,s.provider_tested_at,s.provider_country,s.provider_version,
+  s.recent_tested_nodes,s.recent_healthy_nodes,s.recent_unstable_nodes,s.recent_reporters,
   s.max_users,s.quota,
   (SELECT count(*)::int FROM source_shares sh WHERE sh.source_id=s.id) AS share_count,
   (SELECT count(DISTINCT sub.owner_id)::int FROM subscriptions sub
@@ -643,6 +661,7 @@ export async function startServer(options={}) {
   const refreshCooldownMs=Math.max(0,Number(options.refreshCooldownMs ?? twoHours));
   const refreshBatchDeadlineMs=Math.max(100,Number(options.refreshBatchTimeoutMs ?? refreshBatchTimeoutMs));
   const inFlightDetails=new Map();
+  const inFlightAvailability=new Map();
   const inFlightCatalog=new Map();
   const privAccessCache=new Map(); // `${epoch}:${userId}` -> boolean
   let privAccessEpoch=null;
@@ -1545,6 +1564,81 @@ export async function startServer(options={}) {
     }
   }
 
+  async function sourceAvailability(id,viewerId=null) {
+    const {rows:[meta]}=await db.query(`SELECT s.id,s.owner_id,s.version,s.is_private,s.max_users
+      FROM sources s JOIN accounts a ON a.id=s.owner_id
+      WHERE s.id=$1 AND (s.enabled OR ($2::bigint IS NOT NULL AND s.owner_id=$2)) AND a.enabled
+        AND (NOT s.is_private OR ($2::bigint IS NOT NULL AND (s.owner_id=$2 OR EXISTS(
+          SELECT 1 FROM source_shares sh WHERE sh.source_id=s.id AND sh.account_id=$2))))`,[id,viewerId]);
+    if (!meta) throw new HttpError(404,'来源已下架或不存在');
+    await assertSourceCapacity(meta,viewerId);
+    const epoch=await get('catalog-revision') || '0';
+    const cacheKey=key('src-avail','v1',epoch,id,meta.version);
+    const cached=await cache.get(cacheKey).catch(()=>null);
+    if (cached) return JSON.parse(cached);
+    if (inFlightAvailability.has(cacheKey)) return inFlightAvailability.get(cacheKey);
+    const task=(async()=>{
+      const {rows:[row]}=await db.query(
+        `SELECT owner_id,version,fingerprints,provider_version,provider_nodes,exit_regions
+         FROM sources WHERE id=$1 AND version=$2`,
+        [id,meta.version]
+      );
+      if (!row) throw new HttpError(409,'来源已更新，请重新打开');
+      const allFps=Array.isArray(row.fingerprints) ? row.fingerprints : [];
+      const [obsRes,retestRes]=await Promise.all([
+        allFps.length ? db.query(`SELECT
+            nr.node_id AS id,
+            count(*)::int AS total,
+            count(*) FILTER (WHERE nr.outcome='pass')::int AS passed,
+            round(avg(nr.delay) FILTER (WHERE nr.outcome='pass' AND nr.delay IS NOT NULL))::int AS delay,
+            (array_agg(nr.exit_country ORDER BY nr.tested_at DESC) FILTER (WHERE nr.exit_country IS NOT NULL))[1] AS "exitCountry",
+            (array_agg(nr.tested_at ORDER BY nr.tested_at DESC) FILTER (WHERE nr.exit_country IS NOT NULL))[1] AS "exitAt"
+          FROM node_reports nr
+          WHERE nr.node_id = ANY($1::text[]) AND nr.account_id <> $2 AND nr.tested_at > now() - interval '${testWindow} days'
+          GROUP BY nr.node_id`,[allFps,row.owner_id]) : Promise.resolve({rows:[]}),
+        db.query(`SELECT node_results FROM usage_reports
+          WHERE source_id=$1 AND source_version=$2 AND account_id=$3
+            AND tested_at > now() - interval '${testWindow} days' LIMIT 1`,[id,row.version,row.owner_id])
+      ]);
+      const usersByNode=new Map(obsRes.rows.map(r=>[r.id,r]));
+      const retestNodes=retestRes.rows[0]?.node_results ?? {};
+      const provNodes=row.provider_version===row.version ? (row.provider_nodes ?? {}) : {};
+      const exitRegions=row.exit_regions ?? {};
+      const nodes={};
+      for (const nid of allFps) {
+        const obs=usersByNode.get(nid);
+        const pInfo=retestNodes[nid] ?? provNodes[nid] ?? null;
+        const saved=exitRegions[nid] ?? null;
+        let country=null;
+        if (obs?.exitCountry && saved?.country) {
+          const obsTime=obs.exitAt ? new Date(obs.exitAt).getTime() : 0;
+          const savedTime=saved.verifiedAt ? Date.parse(saved.verifiedAt) : 0;
+          country=obsTime>savedTime ? obs.exitCountry : saved.country;
+        } else {
+          country=obs?.exitCountry || saved?.country || null;
+        }
+        if (!obs && !pInfo && !country) continue;
+        const entry={};
+        if (obs) entry.u=[obs.passed,obs.total,obs.delay ?? null];
+        if (pInfo?.outcome) {
+          entry.p=pInfo.outcome;
+          if (pInfo.outcome==='pass' && Number.isInteger(pInfo.delay)) entry.pd=pInfo.delay;
+        }
+        if (country) entry.c=country;
+        nodes[nid]=entry;
+      }
+      const payload={version:row.version,nodeCount:allFps.length,nodes};
+      await cache.set(cacheKey,JSON.stringify(payload),{EX:120}).catch(()=>{});
+      return payload;
+    })();
+    inFlightAvailability.set(cacheKey,task);
+    try {
+      return await task;
+    } finally {
+      inFlightAvailability.delete(cacheKey);
+    }
+  }
+
   async function refreshSource(source, user, { force=false, background=false, timeoutMs=20000 }={}) {
     if (source.kind==='list') throw new HttpError(409,'此来源为上传的节点列表，由提供者发布新版');
     if (!force && Date.now()-new Date(source.fetched_at).getTime() < refreshCooldownMs) {
@@ -1592,6 +1686,7 @@ export async function startServer(options={}) {
         WHERE id=$1 AND refresh_id=$2 AND version=$5 AND enabled
         RETURNING id,version,fetched_at`,[source.id,refreshId,packed,nodes.map(n=>n.id),source.version,cleanQuota(fetched.quota),changed]);
       if (!rows.length) throw new HttpError(409,'来源已变更，请重新打开');
+      if (changed) await db.query(recomputeSourceRank,[source.id,rows[0].version]).catch(()=>{});
       evictSourceNodeCache(source.id);
       await invalidate();
       return rows[0];
@@ -1981,6 +2076,8 @@ export async function startServer(options={}) {
           a.id AS "ownerId",a.display_name AS provider,a.avatar,a.avatar_version,
           s.provider_passed AS "providerPassed",s.provider_total AS "providerTotal",
           s.provider_version AS "providerVersion",s.version,
+          s.recent_tested_nodes AS "recentTestedNodes",s.recent_healthy_nodes AS "recentHealthyNodes",
+          s.recent_unstable_nodes AS "recentUnstableNodes",s.recent_reporters AS "recentReporters",
           s.exit_countries AS "exitCountries",s.quota,
           s.updated_at AS "updatedAt",s.fetched_at AS "fetchedAt",
           r.reporters,r.passed,r.failed
@@ -2091,6 +2188,7 @@ export async function startServer(options={}) {
           providerDelay:pDelay,
           userAvgDelay:uInfo?.avgDelay ?? (uInfo?.delayCount ? Math.round(uInfo.delaySum/uInfo.delayCount) : null),
           userSamples:uInfo?.samples || 0,
+          userPassed:uInfo?.passed || 0,
           userPassRate:uInfo?.samples ? Math.round((uInfo.passed/uInfo.samples)*100) : null
         };
       });
@@ -2398,7 +2496,7 @@ export async function startServer(options={}) {
       if (!['publish','usage'].includes(input.type)) throw new HttpError(422,'测试用途无效');
       return send(res,200,await acquireTicket(user,req,input.type,input));
     }
-    const sourceMatch=path.match(/^\/api\/sources\/([a-f0-9-]+)(?:\/(nodes|details|refresh|reports|edit|shares)(?:\/([1-9]\d{0,17}))?)?$/);
+    const sourceMatch=path.match(/^\/api\/sources\/([a-f0-9-]+)(?:\/(nodes|details|availability|refresh|reports|edit|shares)(?:\/([1-9]\d{0,17}))?)?$/);
     if ((path==='/api/sources' && method==='POST') || (sourceMatch && uuid.test(sourceMatch[1]) && !sourceMatch[2] && method==='PUT')) {
       if (isWebClient(req)) throw new HttpError(403,'发布或编辑来源请使用桌面客户端完成本机实测后上传');
       await throttle(['publish',user.id],15,600);
@@ -2545,6 +2643,9 @@ export async function startServer(options={}) {
       if (method==='GET' && action==='details') {
         const detailsPayload=await sourceDetails(id,url,user.id);
         return send(res,200,isWebClient(req) ? stripExitQualityFromDetails(detailsPayload) : detailsPayload);
+      }
+      if (method==='GET' && action==='availability') {
+        return send(res,200,await sourceAvailability(id,user.id));
       }
       if (method==='GET' && action==='nodes') {
         const previous=(req.headers['if-none-match'] ?? '').match(/^"([a-f0-9-]+)-(\d{1,10})"$/);

@@ -24,6 +24,7 @@ if (!window.mcii && window.__TAURI__?.core?.invoke) {
     subscriptionYaml: 'mcii_subscription_yaml',
     compositionYaml: 'mcii_composition_yaml',
     details: 'mcii_details',
+    sourceAvailability: 'mcii_source_availability',
     preview: 'mcii_preview',
     ticket: 'mcii_ticket',
     publish: 'mcii_publish',
@@ -125,6 +126,7 @@ if (!window.mcii && window.__TAURI__?.core?.invoke) {
     page: Number(page),
     countries: Array.isArray(countries) && countries.length ? countries.map(c => String(c).toUpperCase()) : null
   });
+  api.sourceAvailability = id => invoke(commands.sourceAvailability, { id: String(id) });
   api.preview = input => invoke(commands.preview, { input });
   api.ticket = (type, data) => invoke(commands.ticket, { kind: type, data });
   api.publish = (id, input) => invoke(commands.publish, { id: id ?? null, input });

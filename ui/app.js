@@ -2279,21 +2279,15 @@ function drawCards() {
     head.append(detail);
 
     const stats = element('div', null, 'stats');
-    const repTotal = (item.passed || 0) + (item.failed || 0);
-    const repPct = item.reporters && repTotal > 0 ? Math.round((item.passed / repTotal) * 100) : null;
-    const estUsable = repPct !== null && item.node_count > 0
-      ? Math.min(item.node_count, Math.round((item.node_count * item.passed) / repTotal))
-      : null;
-    const recentTip = repPct !== null
-      ? `近 7 天 ${item.reporters} 位用户实测 · 累计 ${item.passed}/${repTotal} 节点次通过${estUsable !== null ? `（约 ${estUsable}/${item.node_count} 节点可用）` : ''}`
-      : '近 7 天暂无其他用户实测回报';
-    for (const [value, label, tip] of [
-      [item.node_count, '节点总数', null],
-      [item.provider_version === item.version ? `${item.provider_passed}/${item.provider_total}` : '待测', '提供者自测', null],
-      [repPct !== null ? `${repPct}%` : '暂无', '近期可用', recentTip]
+    const recentHealth = formatSourceRecentHealth(item);
+    for (const [value, label, tip, valCls] of [
+      [item.node_count, '节点总数', null, ''],
+      [item.provider_version === item.version ? `${item.provider_passed}/${item.provider_total}` : '待测', '提供者自测', null, ''],
+      [recentHealth.value, recentHealth.label, recentHealth.tip, recentHealth.cls]
     ]) {
       const box = element('div');
-      box.append(element('b', value), element('span', label));
+      const bold = element('b', value, valCls || undefined);
+      box.append(bold, element('span', label));
       if (tip) {
         box.dataset.tip = tip;
         box.tabIndex = 0;
@@ -2303,7 +2297,7 @@ function drawCards() {
     }
 
     const metaRow = element('div', null, 'card-meta-row');
-    metaRow.append(element('span', item.reporters ? `近 7 天 ${item.reporters} 人实测` : '暂无近期反馈'));
+    metaRow.append(element('span', recentHealth.meta));
     metaRow.append(element('span', quota ? `使用名额 ${quota}` : '不限人数'));
 
     const quotaRow = renderQuotaRow(item.quota);
@@ -2806,11 +2800,17 @@ function drawDetailsNodes() {
     let uVal = '暂无';
     let uCls = 'state-untested';
     let uSub = '暂无其他用户样本';
-    if (sample?.usage) {
+    if (sample?.usage && sample.usage.total > 0) {
       const u = sample.usage;
-      uVal = u.delay === null ? (u.passed ? '可用' : '不可用') : `${u.delay} ms`;
-      uCls = u.passed > 0 ? 'state-pass' : 'state-fail';
-      uSub = `${u.passed}/${u.total} 样本`;
+      const isDead = u.passed === 0;
+      const isUnstable = u.passed > 0 && u.passed * 2 < u.total;
+      uVal = u.delay === null ? (isDead ? '不可用' : '可用') : `${u.delay} ms`;
+      uCls = isDead ? 'state-fail' : (isUnstable ? 'state-warn' : 'state-pass');
+      uSub = `${u.passed}/${u.total} 样本${isUnstable ? ' · 不稳定' : ''}`;
+      if (isUnstable) {
+        uBox.dataset.tip = `仅 ${u.passed}/${u.total} 次测通（${Math.round((u.passed / u.total) * 100)}%），超过半数失败，选择可用时将自动跳过`;
+        uBox.tabIndex = 0;
+      }
     }
     uBox.append(
       element('span', '用户均值', 'node-metric-label'),
@@ -3139,13 +3139,81 @@ $('batch-invert').onclick=()=>{
   drawCards();
 };
 
-function isDetailNodeAvailable(nodeId, sample) {
+function evaluateNodeAvailability(nodeId, sample) {
   const local = state.results.get(nodeId);
-  if (local) return local.outcome === 'pass';
-  if (sample?.usage && sample.usage.total > 0) return sample.usage.passed > 0;
-  if (sample?.providerRetest) return sample.providerRetest.outcome === 'pass';
-  if (sample?.provider) return sample.provider.outcome === 'pass';
-  return false;
+  if (local) {
+    return local.outcome === 'pass'
+      ? { status: 'pass', selectable: true, cls: 'state-pass', label: latencyLabel(local) }
+      : { status: 'fail', selectable: false, cls: 'state-fail', label: latencyLabel(local) };
+  }
+  if (sample?.usage && sample.usage.total > 0) {
+    const u = sample.usage;
+    if (u.passed === 0) {
+      return { status: 'fail', selectable: false, cls: 'state-fail', label: `0/${u.total} 不可用` };
+    }
+    if (u.passed * 2 < u.total) {
+      const dTxt = u.delay != null ? `${u.delay} ms` : '不稳定';
+      return { status: 'warn', selectable: false, cls: 'state-warn', label: `${dTxt} (${u.passed}/${u.total})` };
+    }
+    const dTxt = u.delay != null ? `${u.delay} ms` : '可用';
+    return { status: 'pass', selectable: true, cls: 'state-pass', label: `${dTxt} (${u.passed}/${u.total})` };
+  }
+  const prov = sample?.providerRetest ?? sample?.provider;
+  if (prov) {
+    return prov.outcome === 'pass'
+      ? { status: 'pass', selectable: true, cls: 'state-pass', label: latencyLabel(prov) }
+      : { status: 'fail', selectable: false, cls: 'state-fail', label: latencyLabel(prov) };
+  }
+  return { status: 'untested', selectable: false, cls: 'state-untested', label: '未测' };
+}
+
+function formatSourceRecentHealth(item) {
+  const nodeCount = Number(item.node_count || 0);
+  const hasNodeAgg = item.recent_tested_nodes !== undefined && item.recent_tested_nodes !== null;
+  if (hasNodeAgg) {
+    const tested = Number(item.recent_tested_nodes || 0);
+    const healthy = Number(item.recent_healthy_nodes || 0);
+    const unstable = Number(item.recent_unstable_nodes || 0);
+    const reporters = Number(item.recent_reporters || 0);
+    if (tested <= 0) {
+      return {
+        value: '暂无',
+        label: '近期可用',
+        cls: '',
+        tip: '近 7 天暂无其他用户实测回报',
+        meta: '暂无近期反馈'
+      };
+    }
+    const dead = Math.max(0, tested - healthy - unstable);
+    const cov = nodeCount > 0 ? tested / nodeCount : 0;
+    const covPct = Math.round(cov * 100);
+    const healthyPct = Math.round((healthy / tested) * 100);
+    const cls = healthyPct >= 50 ? 'state-pass' : (healthyPct >= 20 ? 'state-warn' : 'state-fail');
+    const isPartial = cov < 0.3;
+    return {
+      value: isPartial ? `${healthy}/${tested}` : `${healthyPct}%`,
+      label: isPartial ? '局部实测' : '近期可用',
+      cls,
+      tip: `近 7 天 ${reporters} 位用户实测 ${tested}/${nodeCount} 个节点（覆盖 ${covPct}%）：${healthy} 个可用（≥50%通过）· ${unstable} 个不稳定（<50%）· ${dead} 个不可用`,
+      meta: `近 7 天 ${reporters} 人实测`
+    };
+  }
+  const repTotal = (item.passed || 0) + (item.failed || 0);
+  if (item.reporters && repTotal > 0) {
+    const pct = Math.round((item.passed / repTotal) * 100);
+    return {
+      value: `${pct}%`,
+      label: '近期可用',
+      cls: pct >= 50 ? 'state-pass' : (pct >= 20 ? 'state-warn' : 'state-fail'),
+      tip: `近 7 天 ${item.reporters} 位用户实测 · 累计 ${item.passed}/${repTotal} 节点次通过`,
+      meta: `近 7 天 ${item.reporters} 人实测`
+    };
+  }
+  return { value: '暂无', label: '近期可用', cls: '', tip: '近 7 天暂无其他用户实测回报', meta: '暂无近期反馈' };
+}
+
+function isDetailNodeAvailable(nodeId, sample) {
+  return evaluateNodeAvailability(nodeId, sample).selectable;
 }
 
 function changeDetailsSelection(mode) {
@@ -3155,18 +3223,21 @@ function changeDetailsSelection(mode) {
   } else if (mode==='available') {
     const sampleById = new Map((state.detail?.snapshot?.nodes || []).map(n => [n.id, n]));
     let matched = 0;
+    let skippedWarn = 0;
     for (const {id} of controls) {
-      if (isDetailNodeAvailable(id, sampleById.get(id))) {
+      const ev = evaluateNodeAvailability(id, sampleById.get(id));
+      if (ev.selectable) {
         state.detailPicked.add(id);
         matched++;
       } else {
         state.detailPicked.delete(id);
+        if (ev.status === 'warn') skippedWarn++;
       }
     }
     if (!matched) {
-      message('当前列表暂无已验证可用的节点');
+      message(skippedWarn ? `当前页无稳定可用节点（已跳过 ${skippedWarn} 个不稳定节点）` : '当前列表暂无已验证可用的节点');
     } else {
-      message(`已选中 ${matched} 个可用节点`);
+      message(skippedWarn ? `已选中 ${matched} 个可用节点（已跳过 ${skippedWarn} 个不稳定节点）` : `已选中 ${matched} 个可用节点`);
     }
   } else {
     for (const {id} of controls) {
@@ -3345,15 +3416,29 @@ async function openMultiSourceImportModal() {
   const problems = [];
   for (const item of state.chosen.values()) {
     try {
-      const [packet, snap] = await Promise.all([
+      const [packet, avail] = await Promise.all([
         api.pull(item.id, null, false),
-        api.details(item.id, item.version, 0).catch(() => null)
+        api.sourceAvailability(item.id).catch(() => null)
       ]);
+      const sampleMap = new Map();
+      if (avail?.nodes && typeof avail.nodes === 'object') {
+        for (const [nid, info] of Object.entries(avail.nodes)) {
+          const sample = { id: nid };
+          if (Array.isArray(info.u) && info.u.length >= 2) {
+            sample.usage = { passed: info.u[0], total: info.u[1], delay: info.u[2] ?? null };
+          }
+          if (info.p) {
+            sample.provider = { outcome: info.p, ...(info.pd != null ? { delay: info.pd } : {}) };
+          }
+          if (info.c) sample.exitRegion = { country: info.c };
+          sampleMap.set(nid, sample);
+        }
+      }
       pulledSources.push({
         ...item,
         ...packet,
         nodes: packet.nodes || [],
-        snapshot: snap
+        sampleMap
       });
     } catch (error) {
       problems.push(`${item.title}：${error.message}`);
@@ -3378,16 +3463,22 @@ async function openMultiSourceImportModal() {
   if (problems.length) {
     bodyNodes.push(element('p', `部分来源读取失败：${problems.join('；')}`, 'error'));
   }
-  bodyNodes.push(element('p', '默认开启「整源跟随」（自动同步上游新增与更新，失效节点自动清理）；取消勾选任意节点将切换为自选节点模式。', 'muted'));
+  bodyNodes.push(element('p', '默认开启「整源跟随」（自动同步上游新增与更新）；「仅选可用」会按全源全部节点的最新实测判断，并自动跳过超过半数失败的不稳定节点（标黄）。', 'muted'));
 
+  const MODAL_PAGE_SIZE = 120;
   for (const src of pulledSources) {
     const sec = element('div', null, 'rules-section');
     const head = element('div', null, 'rules-section-head');
-    head.append(element('h3', `${src.title} (${src.nodes.length} 个节点)`));
+    const headTitle = element('h3', `${src.title} (${src.nodes.length} 个节点)`);
+    head.append(headTitle);
     const tools = element('div', null, 'advanced-section-actions');
     const selSet = selectedBySource.get(src.id);
-    const byId = new Map((src.snapshot?.nodes || []).map(n => [n.id, n]));
+    const byId = src.sampleMap;
+    const filterBar = element('div', null, 'import-filter-bar');
     const listWrap = element('div', null, 'publish-preview-grid');
+    const moreWrap = element('div', null, 'import-more-wrap');
+    let viewFilter = 'all'; // 'all' | 'selected' | 'available'
+    let renderLimit = MODAL_PAGE_SIZE;
 
     const followBtn = element('button', '整源跟随', 'quiet compact-btn');
     followBtn.type = 'button';
@@ -3396,13 +3487,52 @@ async function openMultiSourceImportModal() {
       followBtn.classList.toggle('is-active', isFollow);
       followBtn.setAttribute('aria-pressed', String(isFollow));
       followBtn.textContent = isFollow ? '整源跟随 · 已开启' : '切换为整源跟随';
+      headTitle.textContent = `${src.title} (已选 ${isFollow ? src.nodes.length : selSet.size}/${src.nodes.length})`;
     };
+
+    const filterBtns = [];
+    for (const [key, lbl] of [['all', '全部'], ['selected', '仅看已选'], ['available', '仅看可用']]) {
+      const fb = element('button', lbl, `quiet compact-btn import-filter-btn${key === viewFilter ? ' is-active' : ''}`);
+      fb.type = 'button';
+      fb.onclick = () => {
+        viewFilter = key;
+        renderLimit = MODAL_PAGE_SIZE;
+        for (const [k, el] of filterBtns) el.classList.toggle('is-active', k === viewFilter);
+        rerenderSourceChecks();
+      };
+      filterBtns.push([key, fb]);
+      filterBar.append(fb);
+    }
+
+    const statsBadge = element('span', '', 'muted');
+    let passCountAll = 0;
+    let warnCountAll = 0;
+    for (const n of src.nodes) {
+      const ev = evaluateNodeAvailability(n.id, byId.get(n.id));
+      if (ev.selectable) passCountAll++;
+      else if (ev.status === 'warn') warnCountAll++;
+    }
+    statsBadge.textContent = warnCountAll
+      ? `全源可用 ${passCountAll} · 不稳定 ${warnCountAll}`
+      : `全源可用 ${passCountAll}`;
+    filterBar.append(statsBadge);
 
     const rerenderSourceChecks = () => {
       syncFollowBtn();
       listWrap.replaceChildren();
-      for (const n of src.nodes) {
+      moreWrap.replaceChildren();
+      const filteredNodes = src.nodes.filter(n => {
+        if (viewFilter === 'selected') return selSet.has(n.id);
+        if (viewFilter === 'available') return evaluateNodeAvailability(n.id, byId.get(n.id)).selectable;
+        return true;
+      });
+      const slice = filteredNodes.slice(0, renderLimit);
+      if (!slice.length) {
+        listWrap.append(element('p', '当前筛选下没有匹配的节点。', 'empty'));
+      }
+      for (const n of slice) {
         const sample = byId.get(n.id);
+        const ev = evaluateNodeAvailability(n.id, sample);
         const card = element('div', null, 'preview-node-card');
         const top = element('div', null, 'preview-node-top');
         const chk = createCheckBtn(selSet.has(n.id), `选择 ${n.config.name}`, ok => {
@@ -3416,12 +3546,23 @@ async function openMultiSourceImportModal() {
         const exitInfo = sample?.exitRegion || null;
         top.append(chk, flags.renderExitBadge(exitInfo, time), element('span', n.config.name, 'preview-node-name'));
         const foot = element('div', null, 'preview-node-foot');
-        foot.append(
-          element('span', String(n.config.type || '').toUpperCase(), 'muted'),
-          element('span', sample?.provider ? latencyLabel(sample.provider) : '未测', latencyStateClass(sample?.provider))
-        );
+        const statusEl = element('span', ev.label, ev.cls);
+        if (ev.status === 'warn' && sample?.usage) {
+          statusEl.dataset.tip = `仅 ${sample.usage.passed}/${sample.usage.total} 次测通，超过半数失败，选择可用时自动跳过`;
+        }
+        foot.append(element('span', String(n.config.type || '').toUpperCase(), 'muted'), statusEl);
         card.append(top, foot);
         listWrap.append(card);
+      }
+      if (filteredNodes.length > slice.length) {
+        const remaining = filteredNodes.length - slice.length;
+        const moreBtn = element('button', `展开更多（剩余 ${remaining} 个）`, 'quiet compact-btn');
+        moreBtn.type = 'button';
+        moreBtn.onclick = () => {
+          renderLimit += MODAL_PAGE_SIZE;
+          rerenderSourceChecks();
+        };
+        moreWrap.append(moreBtn);
       }
     };
 
@@ -3445,11 +3586,18 @@ async function openMultiSourceImportModal() {
     passBtn.onclick = () => {
       followBySource.set(src.id, false);
       selSet.clear();
+      let skippedWarn = 0;
       for (const n of src.nodes) {
-        const s = byId.get(n.id);
-        if (s?.provider?.outcome === 'pass' || (s?.usage && s.usage.passed > 0)) selSet.add(n.id);
+        const ev = evaluateNodeAvailability(n.id, byId.get(n.id));
+        if (ev.selectable) selSet.add(n.id);
+        else if (ev.status === 'warn') skippedWarn++;
       }
       rerenderSourceChecks();
+      message(
+        selSet.size
+          ? (skippedWarn ? `已从全源选中 ${selSet.size} 个可用节点（跳过 ${skippedWarn} 个不稳定节点）` : `已从全源选中 ${selSet.size} 个可用节点`)
+          : (skippedWarn ? `全源暂无稳定可用节点（已跳过 ${skippedWarn} 个不稳定节点）` : '该来源暂无已验证可用的节点')
+      );
     };
     const clearBtn = element('button', '清空', 'quiet compact-btn');
     clearBtn.type = 'button';
@@ -3462,7 +3610,7 @@ async function openMultiSourceImportModal() {
     tools.append(followBtn, allBtn, passBtn, clearBtn);
     head.append(tools);
     rerenderSourceChecks();
-    sec.append(head, listWrap);
+    sec.append(head, filterBar, listWrap, moreWrap);
     bodyNodes.push(sec);
   }
 
@@ -3482,7 +3630,7 @@ async function openMultiSourceImportModal() {
             const ids = [...selectedBySource.get(src.id)];
             if (!isFollow && !ids.length) continue;
             totalAdded += isFollow ? Math.max(1, src.nodes.length) : ids.length;
-            const byId = new Map((src.snapshot?.nodes || []).map(n => [n.id, n]));
+            const byId = src.sampleMap;
             const chosenNodes = isFollow ? src.nodes : src.nodes.filter(n => selectedBySource.get(src.id).has(n.id));
             state.compose.sources.set(src.id, {
               id: src.id,

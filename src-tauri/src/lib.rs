@@ -567,6 +567,18 @@ async fn mcii_details(
 }
 
 #[tauri::command]
+async fn mcii_source_availability(state: State<'_, AppState>, id: String) -> Result<Value, String> {
+    let safe_id = validate_uuid(&id)?;
+    api_json(
+        &state,
+        Method::GET,
+        &format!("/api/sources/{safe_id}/availability"),
+        None,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn mcii_preview(
     state: State<'_, AppState>,
     input: PreviewInput,
@@ -1572,6 +1584,7 @@ pub fn run() {
             mcii_subscription_yaml,
             mcii_composition_yaml,
             mcii_details,
+            mcii_source_availability,
             mcii_preview,
             mcii_ticket,
             mcii_publish,
