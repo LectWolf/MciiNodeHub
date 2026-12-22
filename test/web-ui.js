@@ -656,8 +656,8 @@ test('Server Portal serves product overview, live stats, downloads & interactive
       body: JSON.stringify({
         ticket: ttk.ticket,
         results: [
-          { id: mpParsed.nodes[0].id, outcome: t < 2 ? 'pass' : 'fail', ...(t < 2 ? { delay: 110 } : {}) },
-          { id: mpParsed.nodes[55].id, outcome: t < 4 ? 'pass' : 'fail', ...(t < 4 ? { delay: 80 } : {}) }
+          { id: mpParsed.nodes[0].id, outcome: t < 2 ? 'pass' : 'fail', ...(t < 2 ? { delay: 110, exitCountry: 'JP' } : {}) },
+          { id: mpParsed.nodes[55].id, outcome: t < 4 ? 'pass' : 'fail', ...(t < 4 ? { delay: 80, exitCountry: 'US' } : {}) }
         ]
       })
     });
@@ -668,6 +668,8 @@ test('Server Portal serves product overview, live stats, downloads & interactive
   })).json();
   assert.deepEqual(mpAvail.nodes[mpParsed.nodes[0].id].u, [2, 5, 110]);
   assert.deepEqual(mpAvail.nodes[mpParsed.nodes[55].id].u, [4, 5, 80]);
+  assert.equal(mpAvail.nodes[mpParsed.nodes[0].id].c, 'JP');
+  assert.equal(mpAvail.nodes[mpParsed.nodes[55].id].c, 'US');
   const mpCat = await (await fetch(`${app.url}/api/catalog?mine=0&sort=newest&page=1`, {
     headers: { Authorization: `Bearer ${subUser.token}` }
   })).json();
@@ -692,6 +694,8 @@ test('Server Portal serves product overview, live stats, downloads & interactive
   await mpCard.locator('.catalog-check').click();
   await page.locator('#import').click();
   await page.locator('#app-modal').waitFor({ state: 'visible' });
+  const verifiedFlagsCount = await page.locator('#app-modal .exit-verified .flag-svg').count();
+  assert.ok(verifiedFlagsCount >= 2, `expected >= 2 verified exit flags in import modal, got ${verifiedFlagsCount}`);
   await page.locator('#app-modal').getByRole('button', { name: '仅选可用' }).click();
   assert.match(await page.locator('#app-modal h3').first().textContent(), /已选 1\/60/);
   await page.locator('#app-modal').getByRole('button', { name: '取消', exact: true }).click();

@@ -752,6 +752,7 @@ export async function startServer(options={}) {
   const invalidate=()=>cache.incr(key('catalog-revision'));
   const getSourceRev=id=>get('src-rev',id).then(v=>v || '0').catch(()=>'0');
   const invalidateSource=id=>cache.incr(key('src-rev',id)).catch(()=>{});
+  const invalidateSourceExport=id=>cache.incr(key('src-exp-rev',id)).catch(()=>{});
   const officialProfileJson=Buffer.from(JSON.stringify(officialProfile),'utf8');
   const officialProfileEtag=`"${hash(officialProfileJson).toString('hex').slice(0,20)}"`;
   let officialProfileGzip=null;
@@ -1915,8 +1916,9 @@ export async function startServer(options={}) {
 
     const profile=await loadProfile(subscription.profile_id,subscription.owner_id);
     const fmt=exportFormat==='v2ray' ? 'v2ray' : 'clash';
+    const expRevs=rows.length ? await cache.mGet(rows.map(row=>key('src-exp-rev',row.id))).catch(()=>[]) : [];
     const digest=hash(JSON.stringify([subscription.id,subscription.updated_at,profile.id,profile.updatedAt,
-      rows.map(row=>[row.id,row.version,row.available]).sort()
+      rows.map((row,i)=>[row.id,row.version,row.available,expRevs?.[i] || '0']).sort()
     ])).toString('hex');
     const cacheKey=key(forExport ? 'export-v4' : 'sel-v1',forExport ? fmt : 'json',digest);
     const metaKey=key('export-v4','meta',fmt,digest);
@@ -2860,6 +2862,7 @@ export async function startServer(options={}) {
           await cache.del(key('reported',input.ticket,id)); throw error;
         } finally { client?.release(); }
         await invalidateSource(id);
+        if (exitUpdated) await invalidateSourceExport(id);
         if (providerUpdated || exitUpdated || !own) await invalidate().catch(()=>{});
         return send(res,200,{...results,country:ticket.country});
       }

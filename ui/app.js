@@ -3430,7 +3430,7 @@ async function openMultiSourceImportModal() {
           if (info.p) {
             sample.provider = { outcome: info.p, ...(info.pd != null ? { delay: info.pd } : {}) };
           }
-          if (info.c) sample.exitRegion = { country: info.c };
+          if (info.c) sample.exitRegion = { country: info.c, verified: true, method: 'community-egress' };
           sampleMap.set(nid, sample);
         }
       }
@@ -3543,7 +3543,10 @@ async function openMultiSourceImportModal() {
           }
           syncFollowBtn();
         });
-        const exitInfo = sample?.exitRegion || null;
+        const local = state.results.get(n.id);
+        const exitInfo = local?.exitCountry
+          ? { exitCountry: local.exitCountry, method: 'desktop-egress' }
+          : (sample?.exitRegion || null);
         top.append(chk, flags.renderExitBadge(exitInfo, time), element('span', n.config.name, 'preview-node-name'));
         const foot = element('div', null, 'preview-node-foot');
         const statusEl = element('span', ev.label, ev.cls);
@@ -3642,13 +3645,16 @@ async function openMultiSourceImportModal() {
               kind: src.kind,
               follow: isFollow,
               fetchedAt: src.fetchedAt || src.fetched_at,
-              availableNodes: src.nodes,
+              availableNodes: src.nodes.map(n => ({
+                ...n,
+                exitCountry: state.results.get(n.id)?.exitCountry || byId.get(n.id)?.exitRegion?.country || null
+              })),
               selectedEntries: chosenNodes.map(n => ({
                 originalId: n.id,
                 id: n.id,
                 name: n.config.name,
                 protocol: n.config.type,
-                country: byId.get(n.id)?.exitRegion?.country || null,
+                country: state.results.get(n.id)?.exitCountry || byId.get(n.id)?.exitRegion?.country || null,
                 status: 'available',
                 via: isFollow ? 'follow' : 'id',
                 config: n.config
