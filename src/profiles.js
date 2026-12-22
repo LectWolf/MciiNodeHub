@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { stringify } from 'yaml';
 import { HttpError } from './nodes.js';
 
 const rootGroup='MCII节点共享';
@@ -70,6 +69,12 @@ export function validateProfile(input) {
 const labels=new Intl.DisplayNames(['zh-CN'],{type:'region'});
 const flagEmoji=code=>code.replace(/[A-Z]/g,ch=>String.fromCodePoint(0x1F1E6+ch.charCodeAt(0)-65));
 
+const officialRulesBlock='rules:\n'+officialProfile.rules.map(r=>'  - '+JSON.stringify(r)).join('\n');
+const defaultDnsBlock='dns:\n  enable: true\n  ipv6: false\n  default-nameserver:\n'+
+  bootstrap.map(s=>'    - '+JSON.stringify(s)).join('\n')+
+  '\n  nameserver:\n'+
+  bootstrap.map(s=>'    - '+JSON.stringify(s)).join('\n');
+
 export function renderProfile(nodes,profile=officialProfile) {
   const groups=profile.routingEnabled ? profile.groups : [officialProfile.groups[0]];
   const names=new Set([...reserved,...groups.map(group=>group.name)]);
@@ -99,11 +104,38 @@ export function renderProfile(nodes,profile=officialProfile) {
     return {name:group.name,type:group.type,proxies:members.length ? [...new Set(members)] : ['DIRECT'],
       ...(group.type==='select' ? {} : {url:healthUrl,interval:group.interval,...(group.type==='url-test' && {tolerance:group.tolerance})})};
   });
-  const rules=profile.routingEnabled ? [...profile.rules] : [];
-  if (!rules.at(-1)?.startsWith('MATCH,')) rules.push('MATCH,'+rootGroup);
-  return stringify({proxies,'proxy-groups':[...proxyGroups,...automatic],rules,
-    ...(profile.dnsEnabled && {dns:{enable:true,ipv6:false,'default-nameserver':bootstrap,nameserver:profile.dnsServers.length ? profile.dnsServers:bootstrap}})
-  },{lineWidth:0});
+
+  const parts=[];
+  if (proxies.length) {
+    parts.push('proxies:\n'+proxies.map(p=>'  - '+JSON.stringify(p)).join('\n'));
+  } else {
+    parts.push('proxies: []');
+  }
+
+  const allGroups=[...proxyGroups,...automatic];
+  parts.push('proxy-groups:\n'+allGroups.map(g=>'  - '+JSON.stringify(g)).join('\n'));
+
+  if (profile.routingEnabled && profile.rules===officialProfile.rules) {
+    parts.push(officialRulesBlock);
+  } else {
+    const rules=profile.routingEnabled ? [...profile.rules] : [];
+    if (!rules.at(-1)?.startsWith('MATCH,')) rules.push('MATCH,'+rootGroup);
+    parts.push('rules:\n'+rules.map(r=>'  - '+JSON.stringify(r)).join('\n'));
+  }
+
+  if (profile.dnsEnabled) {
+    if (!profile.dnsServers.length) {
+      parts.push(defaultDnsBlock);
+    } else {
+      parts.push(
+        'dns:\n  enable: true\n  ipv6: false\n  default-nameserver:\n'+
+        bootstrap.map(s=>'    - '+JSON.stringify(s)).join('\n')+
+        '\n  nameserver:\n'+
+        profile.dnsServers.map(s=>'    - '+JSON.stringify(s)).join('\n')
+      );
+    }
+  }
+  return parts.join('\n')+'\n';
 }
 
 export function migrateLegacyProfile(settings) {

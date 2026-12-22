@@ -202,8 +202,11 @@ export function cleanQuota(value) {
 
 export function normalizeNodes(input,{keywords,allowEmpty=false}={}) {
   const filters=filterKeywords(keywords);
-  if (typeof input !== 'string' || !input.trim() || Buffer.byteLength(input) > maxBody) {
-    throw new HttpError(422,'订阅内容为空或超过 32 MiB');
+  if (typeof input !== 'string' || !input.trim()) {
+    throw new HttpError(422,'上游订阅返回内容为空');
+  }
+  if (Buffer.byteLength(input) > maxBody) {
+    throw new HttpError(422,'上游订阅超过 32 MiB');
   }
   const text = input.replace(/^\uFEFF/,'').trim();
   let raw;

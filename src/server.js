@@ -8,7 +8,7 @@ import { gzip, gzipSync, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
-import { createClient } from 'redis';
+import { createClient, RESP_TYPES } from 'redis';
 import bcrypt from 'bcryptjs';
 import ipaddr from 'ipaddr.js';
 import { parse as parseYaml } from 'yaml';
@@ -382,6 +382,24 @@ function send(res, status, payload, headers={}) {
   const jsonBuf = Buffer.from(JSON.stringify(payload), 'utf8');
   const req = reqContext.getStore();
   if (req && jsonBuf.length >= 1024 && acceptsGzip(req) && !headers['Content-Encoding']) {
+    if (jsonBuf.length >= 4096) {
+      return zip(jsonBuf).then(gz => {
+        if (res.headersSent || res.writableEnded) return;
+        res.writeHead(status,{
+          'Content-Type':'application/json; charset=utf-8',
+          'Cache-Control':'no-store',
+          'Content-Encoding':'gzip',
+          'Vary':'Accept-Encoding',
+          'Content-Length':gz.length,
+          ...headers
+        });
+        res.end(gz);
+      }).catch(() => {
+        if (res.headersSent || res.writableEnded) return;
+        res.writeHead(status,{ 'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store', ...headers });
+        res.end(jsonBuf);
+      });
+    }
     const gz = gzipSync(jsonBuf);
     res.writeHead(status,{
       'Content-Type':'application/json; charset=utf-8',
@@ -730,7 +748,10 @@ export async function startServer(options={}) {
   const prefix=options.cachePrefix ?? 'mcii-next:';
   const key=(...parts)=>prefix+parts.join(':');
   const get=(...parts)=>cache.get(key(...parts));
+  const binCache=cache.withTypeMapping({[RESP_TYPES.BLOB_STRING]:Buffer});
   const invalidate=()=>cache.incr(key('catalog-revision'));
+  const getSourceRev=id=>get('src-rev',id).then(v=>v || '0').catch(()=>'0');
+  const invalidateSource=id=>cache.incr(key('src-rev',id)).catch(()=>{});
   const officialProfileJson=Buffer.from(JSON.stringify(officialProfile),'utf8');
   const officialProfileEtag=`"${hash(officialProfileJson).toString('hex').slice(0,20)}"`;
   let officialProfileGzip=null;
@@ -742,10 +763,10 @@ export async function startServer(options={}) {
   const packSourceBody=buf=>sealBuffer(dataKey,PURPOSES.sourceBody,buf);
   const unpackSourceBody=buf=>unsealBuffer(dataKey,PURPOSES.sourceBody,buf);
 
-  // 有界 LRU 节点解析缓存（最多 64 份热点来源、32 MB 预算；允许单份 28k 节点超大源入缓存）+ Singleflight 并发合并
-  const maxCachedSources = 64;
-  const maxCachedBytes = 32 * 1024 * 1024;
-  const maxSingleSourceBytes = 12 * 1024 * 1024;
+  // 有界 LRU 节点解析缓存（最多 96 份热点来源、48 MB 严格上限、单源 8 MB 上限）+ Singleflight 并发合并
+  const maxCachedSources = 96;
+  const maxCachedBytes = 48 * 1024 * 1024;
+  const maxSingleSourceBytes = 8 * 1024 * 1024;
   const sourceNodeCache = new Map(); // cacheKey -> { nodes, byId, bytes }
   let sourceNodeCacheBytes = 0;
   const inFlightSourceLoads = new Map();
@@ -1412,8 +1433,8 @@ export async function startServer(options={}) {
       nodes:(payload.nodes || []).map(({config,...rest})=>rest)
     };
     const scope=meta.owner_id===viewerId ? 'owner' : (meta.is_private ? 'priv' : 'pub');
-    const epoch=await get('catalog-revision') || '0';
-    const cacheKey=key('src-details','v2',epoch,id,version,page,countries.join(',') || 'all',scope);
+    const srcRev=await getSourceRev(id);
+    const cacheKey=key('src-details','v3',srcRev,id,version,page,countries.join(',') || 'all',scope);
     const cached=await cache.get(cacheKey).catch(()=>null);
     if (cached) return formatOut(JSON.parse(cached));
     if (inFlightDetails.has(cacheKey)) return formatOut(await inFlightDetails.get(cacheKey));
@@ -1572,8 +1593,8 @@ export async function startServer(options={}) {
           SELECT 1 FROM source_shares sh WHERE sh.source_id=s.id AND sh.account_id=$2))))`,[id,viewerId]);
     if (!meta) throw new HttpError(404,'来源已下架或不存在');
     await assertSourceCapacity(meta,viewerId);
-    const epoch=await get('catalog-revision') || '0';
-    const cacheKey=key('src-avail','v1',epoch,id,meta.version);
+    const srcRev=await getSourceRev(id);
+    const cacheKey=key('src-avail','v2',srcRev,id,meta.version);
     const cached=await cache.get(cacheKey).catch(()=>null);
     if (cached) return JSON.parse(cached);
     if (inFlightAvailability.has(cacheKey)) return inFlightAvailability.get(cacheKey);
@@ -1664,7 +1685,23 @@ export async function startServer(options={}) {
     try {
       const upstreamUrl=unpackSourceUrl(source.upstream_url);
       const fetched=await fetchSource(upstreamUrl,{timeoutMs});
-      const {nodes}=normalizeNodes(typeof fetched==='string' ? fetched : fetched.body,{keywords:source.filter_keywords,allowEmpty:true});
+      const rawText=typeof fetched==='string' ? fetched : fetched.body;
+      const rawSig=hash(rawText).toString('hex')+':'+hash(JSON.stringify(source.filter_keywords || [])).toString('hex').slice(0,16);
+      const rawCacheKey=key('src-raw',source.id,source.version);
+      const prevRawSig=await cache.get(rawCacheKey).catch(()=>null);
+      if (prevRawSig && prevRawSig===rawSig) {
+        const {rows:unchanged}=await db.query(
+          `UPDATE sources SET fetched_at=now(),refresh_id=NULL,refresh_started_at=NULL,quota=$3,
+             last_refresh_error='',next_refresh_at=now()+interval '8 hours'
+           WHERE id=$1 AND refresh_id=$2 AND version=$4 AND enabled
+           RETURNING id,version,fetched_at`,
+          [source.id,refreshId,cleanQuota(fetched.quota),source.version]
+        );
+        if (!unchanged.length) throw new HttpError(409,'来源已变更，请重新打开');
+        await cache.set(rawCacheKey,rawSig,{EX:7*86400}).catch(()=>{});
+        return unchanged[0];
+      }
+      const {nodes}=normalizeNodes(rawText,{keywords:source.filter_keywords,allowEmpty:true});
       const canonical=JSON.stringify(nodes);
       const plainPacked=await zip(canonical);
       const {rows:[curRow]}=await db.query('SELECT body FROM sources WHERE id=$1',[source.id]);
@@ -1686,14 +1723,18 @@ export async function startServer(options={}) {
         WHERE id=$1 AND refresh_id=$2 AND version=$5 AND enabled
         RETURNING id,version,fetched_at`,[source.id,refreshId,packed,nodes.map(n=>n.id),source.version,cleanQuota(fetched.quota),changed]);
       if (!rows.length) throw new HttpError(409,'来源已变更，请重新打开');
-      if (changed) await db.query(recomputeSourceRank,[source.id,rows[0].version]).catch(()=>{});
-      evictSourceNodeCache(source.id);
-      await invalidate();
+      await cache.set(key('src-raw',source.id,rows[0].version),rawSig,{EX:7*86400}).catch(()=>{});
+      if (changed) {
+        await db.query(recomputeSourceRank,[source.id,rows[0].version]).catch(()=>{});
+        evictSourceNodeCache(source.id);
+        await invalidateSource(source.id);
+        await invalidate();
+      }
       return rows[0];
     } catch (error) {
       // The last good body stays available. Apply stronger backoff for permanent upstream errors.
       const errMsg=String(error?.message || '拉取失败').slice(0,200);
-      const isPermanent=/HTTP (403|404|410|422)|超过 16 MiB|无法解析|公网 HTTPS|跳转次数过多/i.test(errMsg);
+      const isPermanent=/HTTP (403|404|410|422)|超过 (?:16|32) MiB|返回内容为空|无法解析|公网 HTTP|跳转次数过多/i.test(errMsg);
       const backoffHours=isPermanent ? 8 : 2;
       await db.query(`UPDATE sources SET refresh_id=NULL,refresh_started_at=NULL,last_refresh_error=$3,
         next_refresh_at=CASE WHEN kind='url' THEN now()+($4::int * interval '1 hour') ELSE next_refresh_at END
@@ -1726,9 +1767,10 @@ export async function startServer(options={}) {
           AND s.fetched_at<=now()-($1::bigint * interval '1 millisecond')
           AND EXISTS (SELECT 1 FROM subscriptions sub WHERE sub.source_ids @> ARRAY[s.id] AND sub.last_pulled_at > now() - interval '7 days')
         ORDER BY coalesce(s.next_refresh_at, s.fetched_at) ASC LIMIT 3`,[refreshCooldownMs]);
-      for (const src of due) {
+      for (let i=0; i<due.length; i++) {
+        if (i>0) await new Promise(r=>setTimeout(r,150));
         try {
-          await refreshSource(src,null,{force:false,background:true});
+          await refreshSource(due[i],null,{force:false,background:true});
           refreshed++;
         } catch {
           failed++;
@@ -1801,7 +1843,7 @@ export async function startServer(options={}) {
     return rebased;
   }
 
-  async function compositionState(subscription, forExport=false, exportFormat='clash') {
+  async function compositionState(subscription, forExport=false, exportFormat='clash', ifNoneMatch=null) {
     const selections=subscription.selected_sources;
     const meta=await loadCurrentSourcesForSubscription(subscription.source_ids,false,subscription.owner_id);
     const rows=[...meta.values()];
@@ -1816,12 +1858,24 @@ export async function startServer(options={}) {
 
     const profile=await loadProfile(subscription.profile_id,subscription.owner_id);
     const fmt=exportFormat==='v2ray' ? 'v2ray' : 'clash';
-    const cacheKey=key(forExport ? 'export-v3' : 'sel-v1',forExport ? fmt : 'json',hash(JSON.stringify([subscription.id,subscription.updated_at,profile.id,profile.updatedAt,
+    const digest=hash(JSON.stringify([subscription.id,subscription.updated_at,profile.id,profile.updatedAt,
       rows.map(row=>[row.id,row.version,row.available]).sort()
-    ])).toString('hex'));
+    ])).toString('hex');
+    const cacheKey=key(forExport ? 'export-v4' : 'sel-v1',forExport ? fmt : 'json',digest);
+    const metaKey=key('export-v4','meta',fmt,digest);
+    const binKey=key('export-v4','bin',fmt,digest);
     if (forExport) {
-      const cached=await cache.get(cacheKey).catch(()=>null);
-      if (cached) return JSON.parse(cached);
+      const cachedMetaRaw=await cache.get(metaKey).catch(()=>null);
+      if (cachedMetaRaw) {
+        const cachedMeta=JSON.parse(cachedMetaRaw);
+        if (ifNoneMatch && cachedMeta.etag===ifNoneMatch) {
+          return {notModified:true,etag:cachedMeta.etag,skipped:cachedMeta.skipped,format:cachedMeta.format};
+        }
+        const cachedBin=await binCache.get(binKey).catch(()=>null);
+        if (Buffer.isBuffer(cachedBin) && cachedBin.length) {
+          return {body:cachedBin,etag:cachedMeta.etag,skipped:cachedMeta.skipped,format:cachedMeta.format};
+        }
+      }
       const flight=inFlightExports.get(cacheKey);
       if (flight) return flight;
     } else {
@@ -1863,9 +1917,14 @@ export async function startServer(options={}) {
       }
       const body=await zip(rawPlain);
       const etag=`"${hash(rawPlain).toString('hex').slice(0,32)}"`;
-      const out={body:body.toString('base64'),etag,skipped,format:fmt};
-      if (body.length<4*1024*1024) await cache.set(cacheKey,JSON.stringify(out),{EX:300}).catch(()=>{});
-      return out;
+      const metaOut={etag,skipped,format:fmt};
+      if (body.length<4*1024*1024) {
+        await Promise.all([
+          cache.set(metaKey,JSON.stringify(metaOut),{EX:14400}),
+          cache.set(binKey,body,{EX:14400})
+        ]).catch(()=>{});
+      }
+      return {body,...metaOut};
     };
 
     const task=compute();
@@ -2295,8 +2354,8 @@ export async function startServer(options={}) {
       const {rows:[subscription]}=await db.query(`SELECT s.id,s.title,s.body,s.owner_id,s.source_ids,s.selected_sources,s.profile_id,s.updated_at,s.last_pulled_at
         FROM subscriptions s JOIN accounts a ON a.id=s.owner_id WHERE s.token=$1 AND a.enabled`,[token]);
       if (!subscription) throw new HttpError(404,'订阅不存在');
-      const state=await compositionState(subscription,true,format);
-      const bodyBuf=typeof state.body==='string' ? Buffer.from(state.body,'base64') : state.body;
+      const state=await compositionState(subscription,true,format,req.headers['if-none-match'] || null);
+      const bodyBuf=state.notModified ? null : (typeof state.body==='string' ? Buffer.from(state.body,'base64') : state.body);
       if (!subscription.last_pulled_at || Date.now()-new Date(subscription.last_pulled_at).getTime()>300000) {
         db.query('UPDATE subscriptions SET last_pulled_at=now() WHERE id=$1',[subscription.id]).catch(()=>{});
       }
@@ -2336,7 +2395,7 @@ export async function startServer(options={}) {
         ...(state.etag && {'ETag':state.etag}),
         'Content-Disposition':`attachment; filename*=UTF-8''${encodeURIComponent((subscription.title || 'mcii') + (format==='v2ray' ? '.txt' : '.yaml'))}`
       };
-      if (state.etag && req.headers['if-none-match']===state.etag) {
+      if (state.notModified || (state.etag && req.headers['if-none-match']===state.etag)) {
         res.writeHead(304,headers);
         return res.end();
       }
@@ -2540,6 +2599,7 @@ export async function startServer(options={}) {
       await upsertNodeReports(db,user.id,results.samples,results.exits).catch(()=>{});
       await db.query(recomputeSourceRank,[write.rows[0].id,write.rows[0].version]).catch(()=>{});
       evictSourceNodeCache(write.rows[0].id);
+      await invalidateSource(write.rows[0].id);
       await invalidate();
       return send(res,existing ? 200:201,write.rows[0]);
     }
@@ -2630,6 +2690,7 @@ export async function startServer(options={}) {
         const {rows:[updated]}=await db.query(`UPDATE sources SET title=$3,max_users=$4,enabled=$5,is_private=$6,updated_at=now()
           WHERE id=$1 AND owner_id=$2 RETURNING id,version,title,max_users AS "maxUsers",enabled,is_private AS "isPrivate"`,[id,user.id,title,maxUsers,enabled,isPrivate]);
         if (!updated) throw new HttpError(404,'来源不存在或不属于你');
+        await invalidateSource(id);
         await invalidate();
         return send(res,200,updated);
       }
@@ -2637,6 +2698,7 @@ export async function startServer(options={}) {
         if (isWebClient(req)) throw new HttpError(403,'管理已发布来源请使用桌面客户端');
         const result=await db.query('DELETE FROM sources WHERE id=$1 AND owner_id=$2',[id,user.id]);
         if (!result.rowCount) throw new HttpError(404,'来源不存在或不属于你');
+        await invalidateSource(id);
         await invalidate();
         return send(res,204);
       }
@@ -2668,8 +2730,13 @@ export async function startServer(options={}) {
       }
       if (method==='POST' && action==='refresh') return send(res,200,await refreshSource(await sourceRow(id,false,false,user.id),user));
       if (method==='POST' && action==='reports') {
-        const source=await sourceRow(id,false,false,user.id);
         const input=await bodyOf(req);
+        if (typeof input.ticket==='string' && /^[a-f0-9]{64}$/.test(input.ticket)) {
+          if (await cache.get(key('reported',input.ticket,id)).catch(()=>null)) {
+            throw new HttpError(409,'这份测试已经回报');
+          }
+        }
+        const source=await sourceRow(id,false,false,user.id);
         const ticket=await readTicket(user,'usage',input.ticket);
         if (ticket.sources[id]!==source.version) throw new HttpError(409,'来源已更新，请拉取新版再测');
         const {rows:[current]}=await db.query('SELECT fingerprints FROM sources WHERE id=$1 AND version=$2 AND enabled',[id,source.version]);
@@ -2735,6 +2802,7 @@ export async function startServer(options={}) {
           await client?.query('ROLLBACK').catch(()=>{});
           await cache.del(key('reported',input.ticket,id)); throw error;
         } finally { client?.release(); }
+        await invalidateSource(id);
         if (providerUpdated || exitUpdated || !own) await invalidate().catch(()=>{});
         return send(res,200,{...results,country:ticket.country});
       }

@@ -575,8 +575,11 @@ pub fn normalize_with_keywords(
     input: &str,
     keywords: &[String],
 ) -> Result<NormalizedResult, String> {
-    if input.trim().is_empty() || input.len() > MAX_BODY {
-        return Err("订阅内容为空或超过 16 MiB".to_string());
+    if input.trim().is_empty() {
+        return Err("上游订阅返回内容为空".to_string());
+    }
+    if input.len() > MAX_BODY {
+        return Err("上游订阅超过 32 MiB".to_string());
     }
     let text = input.trim_start_matches('\u{FEFF}').trim();
 
@@ -796,12 +799,13 @@ pub fn validated_upstream(raw: &str) -> Result<Url, String> {
         return Err("订阅地址无效".to_string());
     }
     let mut url = Url::parse(raw).map_err(|_| "订阅地址无效".to_string())?;
+    let scheme_ok = matches!(url.scheme(), "https" | "http");
     let port_ok = match url.port() {
-        None | Some(443) => true,
+        None | Some(80) | Some(443) => true,
         Some(p) => p >= 1024,
     };
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || !port_ok {
-        return Err("请使用公网 HTTPS 订阅地址".to_string());
+    if !scheme_ok || !url.username().is_empty() || url.password().is_some() || !port_ok {
+        return Err("请使用公网 HTTP/HTTPS 订阅地址".to_string());
     }
     url.set_fragment(None);
     Ok(url)
@@ -919,7 +923,7 @@ pub async fn fetch_upstream(raw: &str) -> Result<(String, Option<Value>), String
             .map_err(|_| "上游订阅拉取失败或超时".to_string())?
         {
             if buf.len() + chunk.len() > MAX_BODY {
-                return Err("上游订阅超过 16 MiB".to_string());
+                return Err("上游订阅超过 32 MiB".to_string());
             }
             buf.extend_from_slice(&chunk);
         }

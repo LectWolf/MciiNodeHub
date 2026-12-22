@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns/promises';
-import { request } from 'node:https';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import { readFileSync } from 'node:fs';
 import ipaddr from 'ipaddr.js';
@@ -37,9 +38,12 @@ export function validatedUpstream(value) {
   if (typeof value !== 'string' || value.length>8000) throw new HttpError(422,'订阅地址无效');
   let url;
   try { url=new URL(value); } catch { throw new HttpError(422,'订阅地址无效'); }
-  const portNum = url.port ? Number(url.port) : 443;
-  if (url.protocol!=='https:' || url.username || url.password || (portNum!==443 && (!Number.isInteger(portNum) || portNum<1024 || portNum>65535))) {
-    throw new HttpError(422,'请使用公网 HTTPS 订阅地址');
+  const defaultPort = url.protocol === 'http:' ? 80 : 443;
+  const portNum = url.port ? Number(url.port) : defaultPort;
+  const schemeOk = url.protocol === 'https:' || url.protocol === 'http:';
+  const portOk = portNum === 80 || portNum === 443 || (Number.isInteger(portNum) && portNum >= 1024 && portNum <= 65535);
+  if (!schemeOk || url.username || url.password || !portOk) {
+    throw new HttpError(422,'请使用公网 HTTP/HTTPS 订阅地址');
   }
   url.hash='';
   return url;
@@ -72,8 +76,9 @@ export async function fetchUpstream(value, { timeoutMs = 20000 } = {}) {
   try {
     for (let hop=0; hop<4; hop++) {
       const ip=await resolvePublic(url,signal);
+      const reqFn=url.protocol==='http:' ? httpRequest : httpsRequest;
       const result=await new Promise((resolve,reject) => {
-        const req=request(url,{
+        const req=reqFn(url,{
           signal, family:ip.family, agent:false,
           lookup:(_host,options,callback)=>options.all ? callback(null,[ip]) : callback(null,ip.address,ip.family),
           headers:{ 'User-Agent':'clash.meta', Accept:'text/plain, application/yaml, application/json' }
@@ -91,7 +96,7 @@ export async function fetchUpstream(value, { timeoutMs = 20000 } = {}) {
           response.on('data', chunk => {
             size+=chunk.length;
             if (size>maxBody) {
-              response.destroy(new HttpError(422,'上游订阅超过 16 MiB'));
+              response.destroy(new HttpError(422,'上游订阅超过 32 MiB'));
               return;
             }
             buffers.push(chunk);

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 import { exportYaml, normalizeNodes } from '../src/nodes.js';
-import { countryOf, fetchUpstream } from '../src/net.js';
+import { countryOf, fetchUpstream, validatedUpstream } from '../src/net.js';
+import { officialProfile, renderProfile } from '../src/profiles.js';
 import { buildSubOrigins, isLocalHostName, normalizeOrigin, serializeSubscription } from '../src/server.js';
 
 const good={name:'Local sample',type:'ss',server:'sample.example',port:443,cipher:'aes-128-gcm',password:'fixture'};
@@ -66,4 +67,25 @@ test('resolves public vs local subscription origins and hides public flag on loc
   assert.equal(siteSub.isPublicUrl,true);
   assert.equal(siteSub.publicUrl,'https://proxy.mcii.cc/sub/abc123');
   assert.equal(siteSub.url,'https://proxy.mcii.cc/sub/abc123');
+});
+
+test('fast renderProfile emits valid YAML, validatedUpstream allows public HTTP/HTTPS, and empty error is distinct',async()=>{
+  const yamlText=renderProfile([
+    {config:{...good,name:'日本 "高速" #1'},exitCountry:'JP'},
+    {config:{...good,port:444,name:'香港 节点'},exitCountry:'HK'}
+  ],officialProfile);
+  const doc=parse(yamlText);
+  assert.equal(doc.proxies.length,2);
+  assert.equal(doc.proxies[0].name,'日本 "高速" #1');
+  assert.ok(doc['proxy-groups'].some(g=>g.name.includes('日本组')));
+  assert.equal(doc.rules.length,officialProfile.rules.length);
+  assert.equal(doc.dns.enable,true);
+
+  assert.equal(validatedUpstream('http://sub.example:8080/feed#frag').href,'http://sub.example:8080/feed');
+  assert.equal(validatedUpstream('https://sub.example/feed').href,'https://sub.example/feed');
+  assert.throws(()=>validatedUpstream('ftp://sub.example/feed'),{status:422});
+  assert.throws(()=>validatedUpstream('http://user:pass@sub.example/feed'),{status:422});
+  assert.throws(()=>validatedUpstream('http://sub.example:22/feed'),{status:422});
+  await assert.rejects(fetchUpstream('http://127.0.0.1/sub'),{status:422});
+  assert.throws(()=>normalizeNodes('   '),/内容为空/);
 });
